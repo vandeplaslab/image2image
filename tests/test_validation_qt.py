@@ -137,7 +137,7 @@ def test_drop_rejects_invalid_batches(validation_window: ImageValidationWindow, 
     before = window.study.model_dump()
     assert not _drop_paths(window, paths).isAccepted()
     assert window.study.model_dump() == before
-    assert "Drop" in window.status.text()
+    assert "Drop" in window.statusbar.currentMessage()
 
 
 @pytest.mark.parametrize("choice", ["cancel", "fixed"])
@@ -203,8 +203,8 @@ def test_controls_annotations_and_zoom(validation_window: ImageValidationWindow,
     assert not window.session.landmarks[0].enabled
     window.point_layers[1].data = np.array([[30, 25]])
     assert window.session.landmarks[0].moving == (25, 30)
-    window.views[0].viewer.camera.zoom = 3
-    assert window.views[1].viewer.camera.zoom == 3
+    window.views[0].viewer.scene.camera.zoom = 3
+    assert window.views[1].viewer.scene.camera.zoom == 3
     window.landmark_table.selectRow(0)
     window.delete_pair()
     assert window.session.landmarks == []
@@ -219,7 +219,7 @@ def test_analysis_views_and_invalidation(
     window.open_path(save_validation_session(tmp_path / "session", session))
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert window.analysis is not None, window.status.text()
+    assert window.analysis is not None, window.statusbar.currentMessage()
     assert window.analysis.candidates[0].validation["rms"] == 5
     assert window.export_btn.isEnabled()
     for index in range(window.result_mode.count()):
@@ -277,7 +277,7 @@ def test_mask_controls_and_failed_worker(
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     assert window.analysis is None
-    assert "Registration missing" in window.status.text()
+    assert "Registration missing" in window.statusbar.currentMessage()
     assert window.export_btn.isEnabled()
     assert "Registration missing" in window._failures[window._pair_id]
 
@@ -352,14 +352,14 @@ def test_native_pyramid_calibration_and_display_state(validation_window: ImageVa
     np.testing.assert_array_equal(layer.data, np.arange(32 * 40, dtype=np.uint16).reshape(32, 40))
     layer.gamma, layer.opacity, layer.contrast_limits = 1.7, 0.4, (20, 200)
     generation = window._generation
-    window.views[0].viewer.camera.zoom = 2
+    window.views[0].viewer.scene.camera.zoom = 2
     reader = window._readers[0]
     window._load_views()
     updated = window.views[0].viewer.layers["Image"]
     assert updated.gamma == 1.7 and updated.opacity == 0.4
     assert updated.contrast_limits == [20, 200]
     assert window._readers[0] is reader
-    assert window.views[0].viewer.camera.zoom == 2 and window._generation == generation
+    assert window.views[0].viewer.scene.camera.zoom == 2 and window._generation == generation
     window.begin_pair()
     window._pair_click(0, None, SimpleNamespace(type="mouse_press", button=1, position=(0, 29, 18)))
     window._pair_click(1, None, SimpleNamespace(type="mouse_press", button=1, position=(0, 28, 23)))
@@ -378,7 +378,7 @@ def test_study_switching_keeps_results_and_invalidates_only_edited_pair(
     first_reader = window._readers[1]
     window.start_analysis_all()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert len(window._results) == 2, window.status.text()
+    assert len(window._results) == 2, window.statusbar.currentMessage()
     assert window.analysis.candidates[0].validation["rms"] == 5
     directory = Path(window._result_directory.name)
     window.pair_selector.setCurrentIndex(1)
@@ -400,7 +400,7 @@ def test_results_without_independent_evidence(
     window.open_path(session.candidates[0].path)
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert window.analysis is not None, window.status.text()
+    assert window.analysis is not None, window.statusbar.currentMessage()
     assert "add held-out landmark" in window.result_detail.text()
     assert window.summary_table.item(0, 4).text() == "Unavailable"
     assert window.fitting_table.item(0, 1).text() == "3"
@@ -491,10 +491,10 @@ def test_linked_camera_centers_and_image_selection(validation_window: ImageValid
     assert moving.camera.center == fixed.camera.center and moving.camera.zoom == 7
     moving.camera.center = (0, 17, 14)
     assert fixed.camera.center == moving.camera.center
-    window.link_views.setChecked(False)
+    window.synchronize_zoom.setChecked(False)
     fixed.camera.center = (0, 20, 20)
     assert moving.camera.center != fixed.camera.center
-    window.link_views.setChecked(True)
+    window.synchronize_zoom.setChecked(True)
     assert moving.camera.center == fixed.camera.center
     assert all(view.viewer.layers.selection.active is view.viewer.layers["Image"] for view in window.views)
     fixed.layers.selection.active = window.point_layers[0]
@@ -514,6 +514,24 @@ def test_linked_camera_centers_and_image_selection(validation_window: ImageValid
     assert fixed.layers.selection.active is window.point_layers[0]
     window.tabs.setCurrentIndex(0)
     assert fixed.layers.selection.active is fixed.layers["Image"]
+
+
+def test_landmark_tools_switch_exclusive_modes(validation_window: ImageValidationWindow, tmp_path: Path) -> None:
+    window = validation_window
+    window.add_btn.click()
+    # adding needs both images, so the toolbar falls back to pan/zoom
+    assert window.pan_btn.isChecked() and not window._adding_pair
+    window.open_path(make_validation_session(tmp_path).candidates[0].path)
+    window.add_btn.click()
+    assert window._adding_pair and all(layer.mode == "pan_zoom" for layer in window.point_layers)
+    window.edit_landmarks.click()
+    assert not window._adding_pair and all(layer.mode == "select" for layer in window.point_layers)
+    assert all(
+        view.viewer.layers.selection.active is point
+        for view, point in zip(window.views, window.point_layers, strict=True)
+    )
+    window.pan_btn.click()
+    assert all(view.viewer.layers.selection.active is view.viewer.layers["Image"] for view in window.views)
 
 
 def test_direct_image_analysis_and_section_controls(
@@ -541,7 +559,7 @@ def test_direct_image_analysis_and_section_controls(
     )
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert window.analysis is not None, window.status.text()
+    assert window.analysis is not None, window.statusbar.currentMessage()
     assert window.analysis.candidates[0].validation["rms"] == 5
     assert window.summary_table.item(0, 4).text() == "5"
     assert "original registration deformation is unknown" in window.result_detail.text()
@@ -576,7 +594,7 @@ def test_geometry_edit_remaps_native_annotations_and_invalidates_shared_results(
         assert geometry.spacing == (3, 5) and geometry.origin == (7, 11)
     window.start_analysis_all()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert len(window._results) == 2 and not window._failures, window.status.text()
+    assert len(window._results) == 2 and not window._failures, window.statusbar.currentMessage()
 
 
 def test_remove_last_moving_and_shared_fixed_images(
@@ -621,27 +639,31 @@ def test_analysis_layout_help_and_escaped_messages(validation_window: ImageValid
         window.grid_label,
     ):
         assert analysis.isAncestorOf(widget)
-    buttons = analysis.layout().itemAt(0).layout()
+    layout = analysis.layout()
+    buttons = next(
+        item.layout()
+        for item in (layout.itemAt(i) for i in range(layout.count()))
+        if item.layout() is not None and item.layout().indexOf(window.run_btn) >= 0
+    )
     assert [buttons.itemAt(i).widget() for i in range(3)] == [window.run_btn, window.run_all_btn, window.cancel_btn]
-    assert analysis.layout().itemAt(analysis.layout().count() - 1).widget() is window.export_btn
+    assert layout.itemAt(layout.count() - 1).widget() is window.export_btn
     assert not window.report_include_paths.isChecked()
     assert analysis.isAncestorOf(window.report_include_paths)
     landmarks = window.tabs.widget(1).layout()
-    csv_controls = landmarks.itemAt(0).layout()
+    csv_controls = landmarks.itemAt(1).layout()
     assert [csv_controls.itemAt(i).widget().text() for i in range(3)] == ["Import CSV...", "Export CSV...", "CSV units"]
-    assert landmarks.itemAt(2).layout().itemAt(0).widget().text() == "Add landmark"
-    assert landmarks.itemAt(3).widget() is window.edit_landmarks
-    assert landmarks.itemAt(4).widget() is window.landmark_table
+    # manual landmark tools live in a mini toolbar directly above the landmark table
+    toolbar = landmarks.itemAt(5).widget()
+    assert all(toolbar.isAncestorOf(btn) for btn in (window.pan_btn, window.add_btn, window.edit_landmarks))
+    assert landmarks.itemAt(6).widget() is window.landmark_table
     for index in range(window.result_mode.count()):
         window.result_mode.setCurrentIndex(index)
         assert window.diagnostic_help.toolTip()
     window.result_mode.setCurrentText("Nonpositive Jacobian")
     assert "intentional reflections" in window.diagnostic_help.toolTip().lower()
     window._set_status("Cannot load <sample&1>.tiff\nTry another image.", "Input error")
-    assert window.status.text().startswith("<b>Input error</b>")
-    assert "&lt;sample&amp;1&gt;" in window.status.text() and "<sample" not in window.status.text()
-    assert window.status.font().pointSize() == window.font().pointSize()
-    assert window.result_detail.font().pointSize() == window.status.font().pointSize()
+    # the status bar shows plain text, so markup characters are displayed verbatim
+    assert window.statusbar.currentMessage() == "Input error: Cannot load <sample&1>.tiff\nTry another image."
 
 
 def test_all_elastix_paths_navigation_and_duplicate_import(
@@ -655,10 +677,10 @@ def test_all_elastix_paths_navigation_and_duplicate_import(
     assert [len(pair.session.candidates) for pair in window.study.pairs] == [1, 1]
     window.open_path(path)
     assert len(window.study.pairs) == window.candidate_list.count() == 2
-    assert "skipped duplicate" in window.status.text()
+    assert "skipped duplicate" in window.statusbar.currentMessage()
     window.start_analysis_all()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    assert len(window._results) == 2 and not window._failures, window.status.text()
+    assert len(window._results) == 2 and not window._failures, window.statusbar.currentMessage()
     first_id = window._pair_id
     window.candidate_list.setCurrentRow(1)
     assert window.pair_selector.currentIndex() == 1 and window._pair_id != first_id
@@ -698,12 +720,12 @@ def test_elastix_shared_reference_filter_and_failed_paths(
     window.open_path(path)
     assert prompts == ["Choose shared fixed reference"]
     assert len(window.study.pairs) == window.candidate_list.count() == 2
-    assert "incompatible fixed reference" in window.status.text()
-    assert "missing to fixed" in window.status.text()
+    assert "incompatible fixed reference" in window.statusbar.currentMessage()
+    assert "missing to fixed" in window.statusbar.currentMessage()
     before = window.study.model_dump()
     window.open_path(path)
     assert window.study.model_dump() == before and len(prompts) == 1
-    assert "skipped duplicate" in window.status.text()
+    assert "skipped duplicate" in window.statusbar.currentMessage()
 
 
 def test_cancelled_bulk_import_preserves_live_study(
@@ -794,15 +816,15 @@ def test_rgb_display_during_analysis_keeps_measurements_and_native_background(
     window.open_path(save_validation_session(tmp_path / "rgb-analysis", source))
     qtbot.wait(30)
     reader = window._readers[0]
-    window.views[0].viewer.camera.center = (0, 30, 22)
-    window.views[0].viewer.camera.zoom = 2.5
+    window.views[0].viewer.scene.camera.center = (0, 30, 22)
+    window.views[0].viewer.scene.camera.zoom = 2.5
     window.views[0].viewer.layers["Image"].gamma = 1.4
     window.start_analysis_all()
     generation = window._generation
     window.channels[0].setCurrentText("G")
     assert window._generation == generation and not window._cancel.is_set()
     assert window._readers[0] is reader and window.session.fixed.channel == 0
-    assert window.views[0].viewer.camera.zoom == 2.5
+    assert window.views[0].viewer.scene.camera.zoom == 2.5
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     assert window.analysis is not None
     # With no registration, both supplied landmarks are eligible: errors are 5 um and 0 um.
@@ -1012,7 +1034,6 @@ def test_validation_fonts_are_consistent_and_follow_theme_changes(
     THEMES.set_theme_stylesheet(window)
     window.ensurePolished()
     widgets = [
-        window.status,
         window.result_detail,
         window.validation_summary,
         window.grid_label,
@@ -1028,8 +1049,8 @@ def test_validation_fonts_are_consistent_and_follow_theme_changes(
     size = max(11, THEMES.get_font_size())
     assert all(widget.font().pointSize() == size for widget in widgets)
     assert window.tabs.tabBar().elideMode() == Qt.TextElideMode.ElideNone
-    assert all(view.viewer.scale_bar.font_size == size for view in window.views)
-    assert not window.status.styleSheet() and not window.result_detail.styleSheet()
+    assert all(view.viewer.canvas.overlays.scale_bar.font_size == size for view in window.views)
+    assert not window.result_detail.styleSheet()
     generation = window._generation
     monkeypatch.setattr(THEMES, "get_font_size", lambda: size + 2)
     THEMES.evt_theme_changed.emit()
@@ -1127,11 +1148,11 @@ def test_views_link_through_selected_registration(
     session = make_validation_session(tmp_path)
     window.open_path(session.candidates[0].path)
     qtbot.waitUntil(lambda: window._transform_key() in window._transforms, timeout=15000)
-    assert window.link_views.text().startswith("Link views through")
+    assert window.synchronize_zoom.text().startswith("Link views through")
     # Replace the loaded identity registration with a known scaling and translation.
     matrix = np.array([[2.0, 0, 5.0], [0, 2.0, -3.0], [0, 0, 1]])
     window._transforms[window._transform_key()] = ValidationTransform(window.session.candidates[0], matrix=matrix)
-    fixed, moving = (view.viewer.camera for view in window.views)
+    fixed, moving = (view.viewer.scene.camera for view in window.views)
     fixed.zoom = 4
     fixed.center = (0, 20, 10)
     assert moving.center[-2:] == pytest.approx((37, 25))
@@ -1182,7 +1203,7 @@ def test_landmark_undo_redo_and_csv_renames(
     window.choose_landmarks()
     imported = window.session.landmarks[-1]
     assert imported.id == f"{first}-2" and not imported.enabled and imported.note == "blurry"
-    assert "Renamed duplicate IDs" in window.status.text()
+    assert "Renamed duplicate IDs" in window.statusbar.currentMessage()
     window.cancel_pair()
     assert not window._adding_pair
 
@@ -1196,9 +1217,9 @@ def test_assisted_landmark_and_fixed_replacement(
     window.assist.setChecked(True)
     window.begin_pair()
     _click(window, 1, (80, 70))
-    assert "fixed image first" in window.status.text()
+    assert "fixed image first" in window.statusbar.currentMessage()
     _click(window, 0, (500, 70))
-    assert "inside the image" in window.status.text() and window._pending_pair is None
+    assert "inside the image" in window.statusbar.currentMessage() and window._pending_pair is None
     _click(window, 0, (80, 70))
     qtbot.waitUntil(lambda: window._suggestion is not None, timeout=15000)
     assert "Suggested landmark" in window.views[1].viewer.layers
@@ -1239,11 +1260,11 @@ def test_detected_landmarks_fill_table_and_automatic_modes(
     window.detect_landmarks()
     qtbot.waitUntil(lambda: not window._assist_workers, timeout=60000)
     automatic = [point for point in window.session.landmarks if point.source == "automatic"]
-    assert 5 <= len(automatic) <= 20, window.status.text()
+    assert 5 <= len(automatic) <= 20, window.statusbar.currentMessage()
     assert window.landmark_table.rowCount() == len(window.session.landmarks)
     assert window.landmark_table.item(1, 7).text().startswith("automatic (")
     assert window.landmark_table.item(1, 8).text() not in ("", "No registration loaded")
-    assert "automatic landmarks" in window.status.text()
+    assert "automatic landmarks" in window.statusbar.currentMessage()
     # One undo removes the whole detection; Remove automatic keeps manual landmarks.
     window.undo_stack.undo()
     assert [point.source for point in window.session.landmarks] == ["manual"]
@@ -1270,7 +1291,7 @@ def test_detected_landmarks_fill_table_and_automatic_modes(
     assert window.automatic_table.item(0, 1).text() == "Measured"
     assert window.automatic_table.item(0, 2).text() == "Measured"
     window.start_analysis_all()
-    assert not window._workers and "current results" in window.status.text()
+    assert not window._workers and "current results" in window.statusbar.currentMessage()
     window.remove_automatic()
     assert [point.source for point in window.session.landmarks] == ["manual"]
 
@@ -1346,7 +1367,7 @@ def test_localization_direction_and_grid_controls(
     assert window.session.matcher_jitter == 2
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=60000)
-    assert window.analysis is not None, window.status.text()
+    assert window.analysis is not None, window.statusbar.currentMessage()
     statistics = [window.localization_table.item(row, 0).text() for row in range(window.localization_table.rowCount())]
     assert "Corrected RMS (um)" in statistics
     assert window.error_table.horizontalHeaderItem(5).text() == "Click noise (um)"

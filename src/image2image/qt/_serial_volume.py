@@ -187,7 +187,7 @@ class SerialVolumeWidget(QWidget):
         )
         self.preview.viewer.dims.ndisplay = 3
         self.preview.viewer.reset_view()
-        self.preview.viewer.camera.angles = (25, 35, 30)
+        self.preview.viewer.scene.camera.angles = (25, 35, 30)
         self.preview_label.setText(f"Downsampled 3D preview: {pixels.shape[:3]} ZYX, {pixels.nbytes / 1024**2:.1f} MiB")
         self._sync_contrast(layer)
 

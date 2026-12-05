@@ -181,7 +181,7 @@ class ShapesDialog(QtFramelessTool):
         return False
 
     def _get_default_crop_area(self) -> tuple[int, int, int, int]:
-        (_, y, x) = self.view.viewer.camera.center
+        (_, y, x) = self.view.viewer.scene.camera.center
         top, bottom = y - 4096, y + 4096
         left, right = x - 4096, x + 4096
         return max(0, left), max(0, right), max(0, top), max(0, bottom)

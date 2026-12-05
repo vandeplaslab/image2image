@@ -314,8 +314,8 @@ class ImageIlluminationWindow(Window):
                 part, add_toolbars=False, disable_new_layers=True, allow_crosshair=False, disable_controls=True
             )
             layout.addWidget(view.widget)
-            view.viewer.camera.events.zoom.connect(partial(self._sync_camera, index))
-            view.viewer.camera.events.center.connect(partial(self._sync_camera, index))
+            view.viewer.scene.camera.events.zoom.connect(partial(self._sync_camera, index))
+            view.viewer.scene.camera.events.center.connect(partial(self._sync_camera, index))
             self.views.append(view)
             row.addWidget(part)
         self.views[0].viewer.mouse_double_click_callbacks.append(self._pick_region)
@@ -753,7 +753,7 @@ class ImageIlluminationWindow(Window):
             return
         self._syncing = True
         try:
-            source, target = self.views[index].viewer.camera, self.views[1 - index].viewer.camera
+            source, target = self.views[index].viewer.scene.camera, self.views[1 - index].viewer.scene.camera
             target.center, target.zoom = source.center, source.zoom
         finally:
             self._syncing = False

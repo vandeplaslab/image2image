@@ -75,7 +75,7 @@ class SingleViewerPluginMixin:
 
     def on_toggle_grid(self) -> None:
         """Toggle grid on/off in the viewer."""
-        self.view.viewer.grid.enabled = not self.view.viewer.grid.enabled
+        self.view.viewer.canvas.grid.enabled = not self.view.viewer.canvas.grid.enabled
 
     @ensure_main_thread
     def on_load_image(self, model: DataModel, channel_list: list[str]) -> None:

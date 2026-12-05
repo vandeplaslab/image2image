@@ -6,7 +6,6 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from image2image_io.config import CONFIG as READER_CONFIG
 from koyo.secret import hash_parameters
 from koyo.timer import MeasureTimer
@@ -114,7 +113,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
 
     def __init__(self, parent: QWidget | None, project_dir: PathLike | None = None, **_kwargs):
         self.CONFIG: ValisConfig = get_valis_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
         if self.CONFIG.first_time:
@@ -188,8 +187,16 @@ class ImageValisPlugin(ImageWsiPluginWidget):
 
         connect(QUEUE.evt_errored, self.on_registration_finished, state=state)
         connect(QUEUE.evt_finished, self.on_registration_finished, state=state)
-        connect(QUEUE.evt_started, lambda _: self.spinner.show(), state=state)
+        connect(QUEUE.evt_started, self._on_queue_started, state=state)
         connect(QUEUE.evt_empty, self.spinner.hide, state=state)
+
+    def _on_queue_started(self, _task: ty.Any = None) -> None:
+        """Show the spinner when a queued task starts.
+
+        A bound method (rather than a lambda) lets Qt drop the connection to the global queue when the window is
+        destroyed, so later tasks never touch a deleted spinner.
+        """
+        self.spinner.show()
 
     def _setup_ui(self):
         """Create panel."""
@@ -696,7 +703,7 @@ class ImageValisWindow(ImageWsiWindow):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_valis_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 

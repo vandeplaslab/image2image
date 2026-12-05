@@ -1274,7 +1274,7 @@ class ImageElastix3dWindow(Window):
             "grid_off",
             "Toggle grid view. Right-click on the button to change grid settings.",
             checkable=True,
-            checked=self.view.viewer.grid.enabled,
+            checked=self.view.viewer.canvas.grid.enabled,
             checked_icon_name="grid_on",
             func=lambda: toggle_grid(self.view.viewer),
             func_menu=self.on_show_grid,

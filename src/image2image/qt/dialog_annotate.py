@@ -284,11 +284,11 @@ class ImageAnnotationWindow(Window):
             self.jobs.failed.connect(self._job_failed)
             self.jobs.busy_changed.connect(self._job_busy)
             self.jobs.queue_changed.connect(self._refresh_queue)
-            self.view.viewer.camera.events.zoom.connect(self.schedule_render)
-            self.view.viewer.camera.events.zoom.connect(self._cancel_paint)
+            self.view.viewer.scene.camera.events.zoom.connect(self.schedule_render)
+            self.view.viewer.scene.camera.events.zoom.connect(self._cancel_paint)
             self.tabs.currentChanged.connect(self._cancel_paint)
-            self.view.viewer.camera.events.center.connect(self.schedule_render)
-            self.view.viewer.camera.events.center.connect(self._cancel_paint)
+            self.view.viewer.scene.camera.events.center.connect(self.schedule_render)
+            self.view.viewer.scene.camera.events.center.connect(self._cancel_paint)
 
     def _try(self, function: Any) -> Any:
         try:
@@ -1761,8 +1761,7 @@ class ImageAnnotationWindow(Window):
             if mouse.button() == Qt.MouseButton.RightButton:
                 if event.type() == QEvent.Type.MouseButtonPress:
                     point = mouse.position() if hasattr(mouse, "position") else mouse.localPos()
-                    canvas = self.view.widget.canvas
-                    position = canvas._map_canvas2world((point.x(), point.y()), canvas.view)
+                    position = self.view.viewer.canvas_to_world((point.y(), point.x()))
                     self._remove_prompt(position[-2:])
                 return True
         return super().eventFilter(obj, event)
@@ -1900,7 +1899,7 @@ class ImageAnnotationWindow(Window):
     def _remove_prompt(self, yx: tuple[float, float]) -> None:
         points = self.prompt_layer.data
         if len(points):
-            distances = np.linalg.norm(points - np.asarray(yx), axis=1) * self.view.viewer.camera.zoom
+            distances = np.linalg.norm(points - np.asarray(yx), axis=1) * self.view.viewer.scene.camera.zoom
             index = int(np.argmin(distances))
             if distances[index] <= 8:
                 self.prompt_layer.selected_data = {index}
@@ -2000,7 +1999,7 @@ class ImageAnnotationWindow(Window):
                 self.brush_preview.data = []
                 return
             point = (float(event.position[-1]), float(event.position[-2]))
-            if np.linalg.norm(np.asarray(point) - points[-1]) > max(0.2, 1 / self.view.viewer.camera.zoom):
+            if np.linalg.norm(np.asarray(point) - points[-1]) > max(0.2, 1 / self.view.viewer.scene.camera.zoom):
                 points.append(point)
                 self.draw_layer.data = []
                 self.draw_layer.add(
@@ -2029,8 +2028,8 @@ class ImageAnnotationWindow(Window):
             self.set_id,
             self.tabs.currentIndex(),
             self._mode,
-            float(self.view.viewer.camera.zoom),
-            self.view.widget.canvas.bgcolor,
+            float(self.view.viewer.scene.camera.zoom),
+            tuple(np.asarray(self.view.viewer.canvas.background_color, dtype=float).tolist()),
             tuple(id(layer) for layer in self.view.viewer.layers if layer in self._image_layers),
         )
 
@@ -2091,7 +2090,7 @@ class ImageAnnotationWindow(Window):
         stroke.revision = store.revision
 
     def _begin_paint(self, xy: tuple[float, float], subtract: bool) -> _PaintStroke | None:
-        zoom = max(0.0001, float(self.view.viewer.camera.zoom))
+        zoom = max(0.0001, float(self.view.viewer.scene.camera.zoom))
         stroke = _PaintStroke(
             self._mode,
             self._paint_context(),
@@ -2106,7 +2105,7 @@ class ImageAnnotationWindow(Window):
             fill_holes=self.CONFIG.brush_fill_holes,
         )
         if stroke.mode == "Wand":
-            stroke.background = QColor(self.view.widget.canvas.bgcolor).getRgbF()[:3]
+            stroke.background = tuple(np.asarray(self.view.viewer.canvas.background_color, dtype=float)[:3].tolist())
             stroke.layers = self._wand_layers()
             if not stroke.layers:
                 self._error("Show at least one image channel before using the wand.")
@@ -2198,7 +2197,7 @@ class ImageAnnotationWindow(Window):
             return
         x0, y0, x1, y1 = visible.bounds
         # Bound preview work independently of slide size and preserve transparent holes.
-        spacing = max(1 / self.view.viewer.camera.zoom, (x1 - x0) / 512, (y1 - y0) / 512)
+        spacing = max(1 / self.view.viewer.scene.camera.zoom, (x1 - x0) / 512, (y1 - y0) / 512)
         height, width = max(1, int(np.ceil((y1 - y0) / spacing))), max(1, int(np.ceil((x1 - x0) / spacing)))
         sy, sx = (y1 - y0) / height, (x1 - x0) / width
         mask = rasterize(
@@ -2703,19 +2702,19 @@ class ImageAnnotationWindow(Window):
         if self.selected and self.store:
             geometry = self.store.get(self.selected[0]).geometry
             x0, y0, x1, y1 = geometry.bounds
-            self.view.viewer.camera.center = (0, (y0 + y1) / 2, (x0 + x1) / 2)
-            self.view.viewer.camera.zoom = (
+            self.view.viewer.scene.camera.center = (0, (y0 + y1) / 2, (x0 + x1) / 2)
+            self.view.viewer.scene.camera.zoom = (
                 min(self.view.widget.width(), self.view.widget.height()) / max(1, x1 - x0, y1 - y0) * 0.7
             )
 
     def _overview_click(self, _viewer: Any, event: Any) -> None:
         if event.button == 1:
-            self.view.viewer.camera.center = (0, *event.position[-2:])
+            self.view.viewer.scene.camera.center = (0, *event.position[-2:])
 
     def viewport(self) -> tuple[float, float, float, float]:
         """Return the current image viewport in full-resolution pixel XY."""
-        cy, cx = self.view.viewer.camera.center[-2:]
-        zoom = max(0.0001, self.view.viewer.camera.zoom)
+        cy, cx = self.view.viewer.scene.camera.center[-2:]
+        zoom = max(0.0001, self.view.viewer.scene.camera.zoom)
         width, height = self.view.widget.width() / zoom, self.view.widget.height() / zoom
         return cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2
 

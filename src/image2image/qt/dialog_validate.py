@@ -221,19 +221,19 @@ class ImageValidationWindow(Window):
         font = self.font()
         font.setPointSize(size)
         self.setFont(font)
-        # self.centralWidget().setStyleSheet(
-        #     "QLabel, QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QAbstractItemView, "
-        #     "QHeaderView, QHeaderView::section, QTabBar, QTabBar::tab, QGroupBox {"
-        #     f"font-size: {size}pt;"
-        #     "}"
-        # )
-        # self.menuBar().setStyleSheet(f"font-size: {size}pt;")
-        # self.statusBar().setStyleSheet(f"font-size: {size}pt;")
+        self.centralWidget().setStyleSheet(
+            "QLabel, QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QAbstractItemView, "
+            "QHeaderView, QHeaderView::section, QTabBar, QTabBar::tab, QGroupBox {"
+            f"font-size: {size}pt;"
+            "}"
+        )
+        self.menuBar().setStyleSheet(f"font-size: {size}pt;")
+        self.statusBar().setStyleSheet(f"font-size: {size}pt;")
         for tabs in self.findChildren(QTabWidget):
             tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
         for view in (*self.views, self.result_view):
-            view.viewer.scale_bar.font_size = size
-            view.viewer.text_overlay.font_size = size
+            view.viewer.canvas.overlays.scale_bar.font_size = size
+            view.viewer.canvas.overlays.text.font_size = size
         if "Validation error (um)" in self.result_view.viewer.layers:
             layer = self.result_view.viewer.layers["Validation error (um)"]
             layer.text.size = size
@@ -342,7 +342,8 @@ class ImageValidationWindow(Window):
         return label
 
     def _set_status(self, text: str, title: str = "") -> None:
-        self.statusbar.showMessage(text)
+        """Show a message in the status bar, led by its title (which usually carries the outcome) when given."""
+        self.statusbar.showMessage(f"{title}: {text}" if title else text)
 
     def _setup_ui(self) -> None:
         self.undo_stack = QUndoStack(self)
@@ -385,12 +386,12 @@ class ImageValidationWindow(Window):
             view = NapariImageView(
                 panel, add_toolbars=True, disable_new_layers=True, allow_crosshair=False, allow_extraction=False
             )
-            view.viewer.scale_bar.visible = True
+            view.viewer.canvas.overlays.scale_bar.visible = True
             view.widget.setAcceptDrops(False)
             box.addWidget(view.widget)
             view.viewer.mouse_drag_callbacks.append(partial(self._pair_click, index))
-            view.viewer.camera.events.zoom.connect(partial(self._sync_zoom, index))
-            view.viewer.camera.events.center.connect(partial(self._sync_zoom, index))
+            view.viewer.scene.camera.events.zoom.connect(partial(self._sync_zoom, index))
+            view.viewer.scene.camera.events.center.connect(partial(self._sync_zoom, index))
             view.viewer.layers.selection.events.active.connect(partial(self._select_native_layer, index))
             view.viewer.cursor.events.position.connect(partial(self._cursor_changed, index))
             self.views.append(view)
@@ -404,7 +405,7 @@ class ImageValidationWindow(Window):
             result_panel, add_toolbars=True, disable_new_layers=True, allow_crosshair=False, allow_extraction=False
         )
         self.result_view.viewer.cursor.events.position.connect(partial(self._cursor_changed, None))
-        self.result_view.viewer.scale_bar.visible = True
+        self.result_view.viewer.canvas.overlays.scale_bar.visible = True
         self.result_view.widget.setAcceptDrops(False)
         self.validation_legend = hp.make_group_box(result_panel, "Independent landmark errors (um, moving frame)")
         self.validation_summary = self._message_label(self.validation_legend, "")
@@ -487,10 +488,11 @@ class ImageValidationWindow(Window):
             (QKeySequence.StandardKey.Undo, self.undo_stack.undo),
             (QKeySequence.StandardKey.Redo, self.undo_stack.redo),
             (QKeySequence("Ctrl+Shift+Z"), self.undo_stack.redo),
-            (QKeySequence("A"), self.begin_pair),
-            (QKeySequence("1"), self.cancel_pair),
-            (QKeySequence("2"), self.begin_pair),
-            (QKeySequence("3"), self._landmark_edit_mode),
+            # route through the toolbar so the checked tool always reflects the active mode
+            (QKeySequence("A"), lambda: self.add_btn.click()),
+            (QKeySequence("1"), lambda: self.pan_btn.click()),
+            (QKeySequence("2"), lambda: self.add_btn.click()),
+            (QKeySequence("3"), lambda: self.edit_landmarks.click()),
         ):
             QShortcut(sequence, self, activated=func)
         # Enabled only while relevant, so editors keep Esc and Return otherwise.
@@ -667,6 +669,10 @@ class ImageValidationWindow(Window):
             checkable=True,
         )
         hp.make_radio_btn_group(self, [self.pan_btn, self.add_btn, self.edit_landmarks])
+        self.pan_btn.setChecked(True)
+        # the tools are exclusive, so switching mode programmatically only unchecks the others; react to that here
+        self.add_btn.toggled.connect(self._landmark_edit_mode)
+        self.edit_landmarks.toggled.connect(self._landmark_edit_mode)
         toolbar.add_qta_tool(
             "remove_single",
             self.delete_pair,
@@ -1091,7 +1097,7 @@ class ImageValidationWindow(Window):
         self._pair_index = index
         self.session = self.study.pairs[index].session
         self._adding_pair, self._pending_pair = False, None
-        self.edit_landmarks.setChecked(False)
+        self.pan_btn.setChecked(True)
         self._clear_result_widgets("Analyze this pair to see available measurements.")
         if offer_copy:
             self._offer_landmark_copy(previous)
@@ -1255,7 +1261,7 @@ class ImageValidationWindow(Window):
             self.session.moving = self.session.moving_mask = None
             self.session.candidates, self.session.landmarks, self.session.mask_pairs = [], [], []
             self._adding_pair, self._pending_pair = False, None
-            self.edit_landmarks.setChecked(False)
+            self.pan_btn.setChecked(True)
             self._refresh_inputs()
             self._load_views()
 
@@ -1274,7 +1280,7 @@ class ImageValidationWindow(Window):
             pair.session.fixed = pair.session.fixed_mask = None
             pair.session.candidates, pair.session.landmarks, pair.session.mask_pairs = [], [], []
         self._adding_pair, self._pending_pair = False, None
-        self.edit_landmarks.setChecked(False)
+        self.pan_btn.setChecked(True)
         self._refresh_inputs()
         self._load_views()
 
@@ -1514,7 +1520,7 @@ class ImageValidationWindow(Window):
             self.session = staged.pairs[self._pair_index].session
             self._dirty = True
             self._adding_pair, self._pending_pair = False, None
-            self.edit_landmarks.setChecked(False)
+            self.pan_btn.setChecked(True)
             if previous.id != self._pair_id:
                 self._offer_landmark_copy(previous)
             self._refresh_inputs()
@@ -1654,7 +1660,7 @@ class ImageValidationWindow(Window):
             self._load_views()
             self._refresh_inputs()
             if self.analysis is not None and self.result_mode.currentIndex() == 1:
-                camera = self.result_view.viewer.camera
+                camera = self.result_view.viewer.scene.camera
                 center, zoom = tuple(camera.center), camera.zoom
                 self.show_result()
                 camera.center, camera.zoom = center, zoom
@@ -1718,7 +1724,7 @@ class ImageValidationWindow(Window):
         cameras = []
         previous_pair = next((key[0] for key in self._view_keys if key is not None), None)
         for index, view in enumerate(self.views):
-            cameras.append((tuple(view.viewer.camera.center), view.viewer.camera.zoom))
+            cameras.append((tuple(view.viewer.scene.camera.center), view.viewer.scene.camera.zoom))
             if self._view_keys[index] is not None and "Image" in view.viewer.layers:
                 layer = view.viewer.layers["Image"]
                 self._display_states[self._view_keys[index]] = {
@@ -1815,7 +1821,7 @@ class ImageValidationWindow(Window):
             self._syncing = True
             try:
                 for view, (center, zoom) in zip(self.views, self._camera_states[self._pair_id], strict=True):
-                    view.viewer.camera.center, view.viewer.camera.zoom = center, zoom
+                    view.viewer.scene.camera.center, view.viewer.scene.camera.zoom = center, zoom
             finally:
                 self._syncing = False
             self._link_views_changed()
@@ -1857,18 +1863,18 @@ class ImageValidationWindow(Window):
         try:
             for view in self.views:
                 view.viewer.reset_view()
-            zoom = min(view.viewer.camera.zoom for view in self.views)
+            zoom = min(view.viewer.scene.camera.zoom for view in self.views)
             images = (self.session.fixed, self.session.moving)
             loaded = [
                 index for index, image in enumerate(images) if image is not None and self._readers[index] is not None
             ]
             if loaded:
-                zoom = min(self.views[index].viewer.camera.zoom for index in loaded)
-            center = self.views[loaded[0] if loaded else 0].viewer.camera.center
+                zoom = min(self.views[index].viewer.scene.camera.zoom for index in loaded)
+            center = self.views[loaded[0] if loaded else 0].viewer.scene.camera.center
             for view in self.views:
-                view.viewer.camera.zoom = zoom
+                view.viewer.scene.camera.zoom = zoom
                 if self.synchronize_zoom.isChecked():
-                    view.viewer.camera.center = center
+                    view.viewer.scene.camera.center = center
         finally:
             self._syncing = False
         if self._active_candidate() is not None:
@@ -2022,7 +2028,7 @@ class ImageValidationWindow(Window):
                 point = self.session.landmarks[row]
                 coordinates = (point.fixed, point.moving)
                 for view, layer, xy in zip(self.views, self.point_layers, coordinates, strict=True):
-                    view.viewer.camera.center = (0, xy[1], xy[0])
+                    view.viewer.scene.camera.center = (0, xy[1], xy[0])
                     layer.selected_data = {row}
             finally:
                 self._updating = False
@@ -2115,7 +2121,7 @@ class ImageValidationWindow(Window):
 
     def _linked_camera(self, index: int) -> tuple[tuple[float, float], float] | None:
         """Map one view's center and zoom to the other view through the selected registration."""
-        source = self.views[index].viewer.camera
+        source = self.views[index].viewer.scene.camera
         xy = np.array([source.center[-1], source.center[-2]], dtype=float)
         transform = self._current_transform() if self._active_candidate() is not None else None
         if transform is None:
@@ -2124,7 +2130,7 @@ class ImageValidationWindow(Window):
             if index == 0:
                 fixed_xy, target = xy, transform.map_points(xy[None])[0]
             else:
-                initial = np.array(self.views[0].viewer.camera.center[-1:-3:-1], dtype=float)
+                initial = np.array(self.views[0].viewer.scene.camera.center[-1:-3:-1], dtype=float)
                 fixed_xy = target = transform.inverse_points(xy[None], initial[None])[0]
             step = 4 * max(self.session.fixed.geometry.spacing)
             scale = float(np.sqrt(abs(np.linalg.det(transform.jacobian_at(fixed_xy[None], step)[0]))))
@@ -2151,7 +2157,7 @@ class ImageValidationWindow(Window):
         (x, y), zoom = linked
         self._syncing = True
         try:
-            camera = self.views[1 - index].viewer.camera
+            camera = self.views[1 - index].viewer.scene.camera
             camera.zoom = zoom
             camera.center = (*camera.center[:-2], y, x)
         finally:
@@ -2175,7 +2181,7 @@ class ImageValidationWindow(Window):
                 self._selecting_layer = False
 
     def _landmark_edit_mode(self, _state: int = 0) -> None:
-        if not self.edit_landmarks.isChecked():
+        if not self.add_btn.isChecked():
             self._adding_pair = False
             self._clear_pending()
         for layer in self.point_layers:
@@ -2232,11 +2238,12 @@ class ImageValidationWindow(Window):
         """Start adding landmarks; no transformed location is inserted as evidence without confirmation."""
         if not self.session.fixed or not self.session.moving:
             self._set_status("Load both images before annotating.")
+            self.pan_btn.setChecked(True)
             return
+        self.add_btn.setChecked(True)
         self._adding_pair = True
         self._clear_pending()
         self.tabs.setCurrentIndex(1)
-        self.edit_landmarks.setChecked(True)
         self._landmark_edit_mode()
         self._set_status(
             "Click the independent landmark in the fixed image, then its counterpart in moving. Press Esc to stop."
@@ -2249,7 +2256,7 @@ class ImageValidationWindow(Window):
             return
         if self._adding_pair:
             self._adding_pair = False
-            self.edit_landmarks.setChecked(False)
+            self.pan_btn.setChecked(True)
             self._landmark_edit_mode()
             self._set_status("Stopped adding landmarks.")
 
@@ -2342,7 +2349,7 @@ class ImageValidationWindow(Window):
         self._show_pending(1, match.moving_xy, "Suggested landmark")
         self._updating = True
         try:
-            self.views[1].viewer.camera.center = (0, match.moving_xy[1], match.moving_xy[0])
+            self.views[1].viewer.scene.camera.center = (0, match.moving_xy[1], match.moving_xy[0])
         finally:
             self._updating = False
         self._set_status(
@@ -2761,7 +2768,7 @@ class ImageValidationWindow(Window):
     def _tab_changed(self, index: int) -> None:
         self.view_stack.setCurrentIndex(1 if index == 3 else 0)
         if index != 1:
-            self.edit_landmarks.setChecked(False)
+            self.pan_btn.setChecked(True)
         for view in self.views:
             if "Region labels" in view.viewer.layers:
                 view.viewer.layers["Region labels"].visible = index == 2

@@ -214,7 +214,7 @@ class LocalizationTrials:
                 border_width=0.05,
                 units=("um", "um"),
             )
-            viewer.camera.center = (*viewer.camera.center[:-2], *(center + _disk(self.rng, radius))[::-1])
+            viewer.scene.camera.center = (*viewer.scene.camera.center[:-2], *(center + _disk(self.rng, radius))[::-1])
         finally:
             self.window._updating = False
         if "Image" in viewer.layers:
@@ -266,9 +266,9 @@ class LocalizationTrials:
                 units=("um", "um"),
             )
             reference.layers.selection.active = reference.layers[DECOY_LAYERS[0]]
-            zoom = reference.camera.zoom
-            reference.camera.center = (*reference.camera.center[:-2], *point[::-1])
-            target = window.views[1].viewer.camera
+            zoom = reference.scene.camera.zoom
+            reference.scene.camera.center = (*reference.scene.camera.center[:-2], *point[::-1])
+            target = window.views[1].viewer.scene.camera
             target.zoom = zoom
             jitter = _disk(self.rng, DECOY_OFFSET_PX * float(spacing.max()))
             target.center = (*target.center[:-2], *(point + offset + jitter)[::-1])

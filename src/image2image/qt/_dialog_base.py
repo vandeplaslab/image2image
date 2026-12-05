@@ -16,7 +16,7 @@ from qtextra.dialogs.qt_logger import QtLoggerDialog
 from qtextra.mixins import IndicatorMixin
 from qtextra.widgets.qt_button_icon import QtThemeButton
 from qtextraplot._napari.mixins import ImageViewMixin
-from qtpy.QtCore import QProcess, Qt, Signal  # type: ignore[attr-defined]
+from qtpy.QtCore import QEvent, QProcess, Qt, QTimer, Signal  # type: ignore[attr-defined]
 from qtpy.QtGui import QKeyEvent
 from qtpy.QtWidgets import QMainWindow, QMenu, QProgressBar, QStatusBar, QWidget
 
@@ -163,8 +163,8 @@ class BasePluginMixin(ImageViewMixin):
         image_layer, shape_layer, points_layer = [], [], []
 
         need_reset = len(view_wrapper.layers) == 0
-        zoom = view_wrapper.viewer.camera.zoom
-        center = view_wrapper.viewer.camera.center
+        zoom = view_wrapper.viewer.scene.camera.zoom
+        center = view_wrapper.viewer.scene.camera.center
         image_index = 0
         for _index, (name, array, reader) in enumerate(wrapper.channel_image_for_channel_names_iter(channel_list)):
             if name not in channel_list:
@@ -239,9 +239,9 @@ class BasePluginMixin(ImageViewMixin):
             view_wrapper.viewer.reset_view()
         else:
             if zoom:
-                view_wrapper.viewer.camera.zoom = zoom
+                view_wrapper.viewer.scene.camera.zoom = zoom
             if center:
-                view_wrapper.viewer.camera.center = center
+                view_wrapper.viewer.scene.camera.center = center
         return image_layer, shape_layer, points_layer
 
     @staticmethod
@@ -592,6 +592,17 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         self.temporary_layers: dict[str, Layer] = {}
         self._setup_config()
 
+    def event(self, event: QEvent) -> bool:
+        """Release the logger sink once the window has actually closed.
+
+        The logger dialog registers a global loguru sink that references this window, so without removing it every
+        closed window (and its napari viewers) stays alive and keeps receiving log records.
+        """
+        result = super().event(event)
+        if event.type() == QEvent.Type.Close and event.isAccepted() and hasattr(self, "logger_dlg"):
+            self.logger_dlg.close()
+        return result
+
     @staticmethod
     def _setup_config() -> None:
         raise NotImplementedError("Must implement method")
@@ -749,7 +760,7 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """Activate scalebar."""
         if self.view is None:
             raise ValueError("View is not initialized.")
-        self.view.viewer.scale_bar.visible = not self.view.viewer.scale_bar.visible
+        self.view.viewer.canvas.overlays.scale_bar.visible = not self.view.viewer.canvas.overlays.scale_bar.visible
 
     def on_show_scalebar(self) -> None:
         """Show scale bar controls for the viewer."""
@@ -792,7 +803,12 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """
         if self.allow_drop:
             hp.update_property(self.centralWidget(), "drag", True)
-            hp.call_later(self, lambda: hp.update_property(self.centralWidget(), "drag", False), 2000)
+            # child timer dies with the window, so the reset never runs on a deleted object
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: hp.update_property(self.centralWidget(), "drag", False))
+            timer.timeout.connect(timer.deleteLater)
+            timer.start(2000)
             if event.mimeData().hasUrls():
                 event.accept()
             else:

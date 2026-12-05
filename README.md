@@ -57,8 +57,8 @@ python -m pip install "image2image[pyqt6]"
 image2image
 ```
 
-If you prefer another supported Qt binding, replace `pyqt6` with `pyside6`,
-`pyqt5`, or `pyside2`.
+If you prefer PySide, replace `pyqt6` with `pyside6` (Qt5 bindings are no longer
+supported).
 
 For packaged application builds and release notes, see the
 [GitHub Releases](https://github.com/vandeplaslab/image2image/releases) page.

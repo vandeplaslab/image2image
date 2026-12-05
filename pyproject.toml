@@ -59,8 +59,8 @@ dependencies = [
     "numba",
     "pydantic>=2",
     "glasbey",
-    "qtextra[sentry,console]>=0.2.2",
-    "qtextraplot[1d,2d,mpl]>=0.2.1",
+    "qtextra[sentry,console]>=0.4.1",
+    "qtextraplot[1d,2d,mpl]>=0.4.0",
     "napari==0.10.0",
     "image2image-io>=0.4.1",
     "image2image-reg>=0.3.3",
@@ -81,9 +81,7 @@ dinov3 = { git = "https://github.com/facebookresearch/dinov3" }
 [project.optional-dependencies]
 annotate-sam = ["micro-sam>=1.8.14,<2"]
 annotate-cellpose = ["cellpose>=4.2,<5"]
-pyside2 = ["pyside2"]
 pyside6 = ["pyside6"]
-pyqt5 = ["pyqt5"]
 pyqt6 = ["pyqt6"]
 test = [
     "pytest>=8.3.5",

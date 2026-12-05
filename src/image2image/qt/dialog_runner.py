@@ -6,7 +6,6 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from loguru import logger
 from qtextra.config import THEMES
 from qtextra.queue.popup import QUEUE, QueuePopup
@@ -68,7 +67,6 @@ class ImageRunnerWindow(Window):
         self.task_to_project: dict[str, Path] = {}
         self._dialogs: list[QWidget] = []
         self.queue_popup: QueuePopup | None = None
-        _q.N_PARALLEL = self.CONFIG.n_parallel
         QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(
             parent,
@@ -476,8 +474,7 @@ class ImageRunnerWindow(Window):
         self.CONFIG.rename = self.rename_check.isChecked()
         self.CONFIG.as_uint8 = self.as_uint8_check.isChecked()
         self.CONFIG.clip = self.clip_combo.currentText()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
-        QUEUE.n_parallel = self.CONFIG.n_parallel
+        QUEUE.set_max_parallel(self.CONFIG.n_parallel)
         self.on_set_write_warning()
 
     def on_toggle_write(self) -> None:

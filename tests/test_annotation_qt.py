@@ -57,7 +57,7 @@ def _wand_slide(editor: ImageAnnotationWindow, qtbot: QtBot) -> None:
     editor.add_slides([str(path)])
     qtbot.waitUntil(lambda: not editor._threads, timeout=30000)
     editor._image_layers[0].contrast_limits = (0, 255)
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     editor.wand_radius.setValue(75)
     editor.tool.setCurrentText("Wand")
 
@@ -87,7 +87,7 @@ def test_brush_live_shift_and_single_undo(editor: ImageAnnotationWindow, qtbot: 
     canvas = _annotation_canvas(editor, qtbot)
     key = editor.add_geometry(box(10, 10, 90, 40))
     original = editor.store.get(key)
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     editor.brush_radius.setValue(4)
     editor.tool.setCurrentText("Brush +")
     event = SimpleNamespace(button=1, modifiers=[], position=(20, 20), type="mouse_press")
@@ -170,7 +170,7 @@ def test_wand_discards_delayed_work(
         elif cancel == "mode":
             editor.tool.setCurrentText("Brush +")
         elif cancel == "zoom":
-            editor.view.viewer.camera.zoom = 2
+            editor.view.viewer.scene.camera.zoom = 2
         elif cancel == "contrast":
             editor._image_layers[0].contrast_limits = (0, 100)
         elif cancel == "review":
@@ -295,7 +295,7 @@ def test_wand_reader_and_tile_cache_survive_strokes_and_close_on_context_change(
     if finish == "release":
         editor.clear_drawing()
         editor.tool.setCurrentText("Interact")
-        editor.view.viewer.camera.zoom = 2
+        editor.view.viewer.scene.camera.zoom = 2
         editor.tool.setCurrentText("Wand")
         assert editor._wand_source is source and not closed
         editor._image_layers[0].gamma = 2
@@ -620,8 +620,8 @@ def test_canvas_drags_commit_without_panning(editor: ImageAnnotationWindow, qtbo
     points = [center + QPoint(-25, -20), center + QPoint(25, -20), center + QPoint(25, 20), center + QPoint(-25, 20)]
     if mode == "Brush +":
         points.append(points[0])
-    camera_center = tuple(window.view.viewer.camera.center)
-    assert not window.view.viewer.camera.mouse_pan
+    camera_center = tuple(window.view.viewer.scene.camera.center)
+    assert not window.view.viewer.scene.camera.mouse_pan
     modifier = Qt.KeyboardModifier.ShiftModifier if mode == "Shift brush" else Qt.KeyboardModifier.NoModifier
     qtbot.mousePress(canvas, Qt.MouseButton.LeftButton, modifier, pos=points[0])
     if mode != "Freehand":
@@ -637,7 +637,7 @@ def test_canvas_drags_commit_without_panning(editor: ImageAnnotationWindow, qtbo
     assert window.store.count(window.set_id) == (1 if mode in ("Brush -", "Shift brush") else 0)
     qtbot.mouseRelease(canvas, Qt.MouseButton.LeftButton, modifier, pos=points[-1])
     assert not len(window.brush_preview.data)
-    assert tuple(window.view.viewer.camera.center) == camera_center
+    assert tuple(window.view.viewer.scene.camera.center) == camera_center
     assert window.store.count(window.set_id) == 1, window.status.text()
     obj = window.store.get(window.selected[0])
     assert obj.geometry.is_valid
@@ -653,8 +653,8 @@ def test_canvas_drags_commit_without_panning(editor: ImageAnnotationWindow, qtbo
         window.undo()
         assert window.store.count(window.set_id) == 0
     window.tool.setCurrentText("Interact")
-    assert window.view.viewer.camera.mouse_pan
-    assert window.view.viewer.camera.mouse_zoom
+    assert window.view.viewer.scene.camera.mouse_pan
+    assert window.view.viewer.scene.camera.mouse_zoom
 
 
 def test_compact_training_layout_and_parameters(
@@ -869,7 +869,7 @@ def _brush_drag(window: ImageAnnotationWindow, start: tuple[float, float], end: 
 
 @pytest.mark.parametrize("fill", [False, True])
 def test_brush_optional_hole_filling(editor: ImageAnnotationWindow, fill: bool) -> None:
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     editor.brush_radius.setValue(3)
     editor.brush_fill_holes.setChecked(fill)
     editor.tool.setCurrentText("Brush +")
@@ -890,7 +890,7 @@ def test_brush_optional_hole_filling(editor: ImageAnnotationWindow, fill: bool) 
 
 
 def test_freehand_crossing_saves_both_pieces_with_one_undo(editor: ImageAnnotationWindow) -> None:
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     editor.tool.setCurrentText("Freehand")
     event = SimpleNamespace(button=1, modifiers=[], position=(20, 20), type="mouse_press")
     gesture = editor._mouse_drag(editor.view.viewer, event)
@@ -945,12 +945,12 @@ def test_alt_drag_uses_napari_box_zoom_without_drawing(editor: ImageAnnotationWi
     QTest.qWait(20)
     center = QPoint(canvas.width() // 2, canvas.height() // 2)
     start, end = center - QPoint(30, 30), center + QPoint(30, 30)
-    zoom = editor.view.viewer.camera.zoom
+    zoom = editor.view.viewer.scene.camera.zoom
     modifier = Qt.KeyboardModifier.AltModifier
     _canvas_mouse_event(canvas, QEvent.Type.MouseButtonPress, start, modifier)
     _canvas_mouse_event(canvas, QEvent.Type.MouseMove, end, modifier)
     _canvas_mouse_event(canvas, QEvent.Type.MouseButtonRelease, end, modifier)
-    assert editor.view.viewer.camera.zoom > zoom
+    assert editor.view.viewer.scene.camera.zoom > zoom
     assert editor.store.count(editor.set_id) == 0
     assert editor._paint is None and not len(editor.brush_preview.data)
 
@@ -1016,7 +1016,7 @@ def test_brush_targets_stroke_start_and_keeps_target(editor: ImageAnnotationWind
     second = editor.add_geometry(box(40, 10, 50, 20))
     editor.tool.setCurrentText("Brush +")
     editor.brush_radius.setValue(2)
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     event = SimpleNamespace(button=1, modifiers=[], position=(15, 15), type="mouse_press")
     gesture = editor._mouse_drag(editor.view.viewer, event)
     next(gesture)
@@ -1036,7 +1036,7 @@ def test_brush_locked_target_and_subtraction_fallback(editor: ImageAnnotationWin
     editor.toggle_object_lock()
     editor.tool.setCurrentText("Brush +")
     editor.brush_radius.setValue(2)
-    editor.view.viewer.camera.zoom = 1
+    editor.view.viewer.scene.camera.zoom = 1
     _brush_drag(editor, (20, 20), (35, 20))
     assert "locked" in editor.status.text()
     assert editor.store.count(editor.set_id) == 1
@@ -1407,7 +1407,7 @@ def test_training_checkbox_clicks_and_column_configuration(editor: ImageAnnotati
     window.show()
     qtbot.waitExposed(window)
     table = window.objects
-    assert table.config.header[:4] == ["Training", "ID", "Class", "Area (px2)"]
+    assert table.config.header[:4] == ["T", "ID", "Class", "Area (px2)"]
     assert table.header.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
     assert table.header.sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
     assert table.header.sectionResizeMode(3) == QHeaderView.ResizeMode.Stretch
