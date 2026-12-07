@@ -47,15 +47,6 @@ def test_zip_rejects_missing_executable(tmp_path: Path) -> None:
     assert not (tmp_path / "dist").exists()
 
 
-def test_legacy_dmg_rename(tmp_path: Path) -> None:
-    helper = load_helper("package/macos-pyinstaller/rename.py")
-    (tmp_path / "dist").mkdir()
-    (tmp_path / "dist" / "image2image.dmg").write_bytes(b"dmg")
-    output = helper.rename_package(tmp_path, "0.3.0")
-    assert output.name == "image2image-v0.3.0-macosx_arm64.dmg"
-    assert output.read_bytes() == b"dmg"
-
-
 @pytest.fixture
 def shell_build(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
     if not shutil.which("zsh"):
@@ -74,19 +65,14 @@ def shell_build(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
         "import json, os, sys\n"
         "with open(os.environ['BUILD_LOG'], 'a') as stream:\n"
         "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "if sys.argv[1].endswith('install_dependencies.py'):\n"
-        "    sys.exit(int(os.environ.get('FAIL_INSTALL', '0')))\n"
-        "if '-m' in sys.argv and 'PyInstaller' in sys.argv:\n"
-        "    sys.exit(int(os.environ.get('FAIL_BUILD', '0')))\n"
+        "sys.exit(int(os.environ.get('FAIL_BUILD', '0')))\n"
     )
     python_stub.chmod(0o755)
-    (stub_dir / "uname").write_text('#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo arm64; fi\n')
     (stub_dir / "uv").write_text(
         '#!/bin/sh\n[ "${FAIL_UV:-0}" = 0 ] || exit 1\n'
         'for last; do :; done\nmkdir -p "$last/bin"\ncp "$STUB_PYTHON" "$last/bin/python"\n'
     )
-    for name in ("uname", "uv"):
-        (stub_dir / name).chmod(0o755)
+    (stub_dir / "uv").chmod(0o755)
     env = {
         **os.environ,
         "PATH": f"{stub_dir}{os.pathsep}{os.environ['PATH']}",
@@ -96,22 +82,23 @@ def shell_build(tmp_path: Path) -> tuple[Path, dict[str, str], Path]:
     return script_dir, env, log
 
 
-def test_shell_bootstrap_and_reuse_from_another_directory(shell_build: tuple[Path, dict[str, str], Path]) -> None:
+def _calls(log: Path) -> list[list[str]]:
     import json
 
+    return [json.loads(line) for line in log.read_text().splitlines() if line.startswith("[")]
+
+
+def test_shell_creates_environment_once_and_runs_build_script(shell_build: tuple[Path, dict[str, str], Path]) -> None:
     script_dir, env, log = shell_build
     script = str(script_dir / "build.sh")
-    subprocess.run(["zsh", script, "-as"], cwd=script_dir.parents[2], env=env, check=True)
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert calls[0] == [str(script_dir.parent / "install_dependencies.py"), "--update-app", "--bootstrap"]
+    subprocess.run(["zsh", script, "-s"], cwd=script_dir.parents[2], env=env, check=True)
+    assert _calls(log) == [[str(script_dir / ".." / "build.py"), "--sync-only"]]
     log.unlink()
-    subprocess.run(["zsh", script], cwd=script_dir.parents[2], env=env, check=True)
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
-    assert calls[0] == [str(script_dir.parent / "install_dependencies.py")]
-    assert any(call[:2] == ["-m", "PyInstaller"] for call in calls)
+    subprocess.run(["zsh", script], cwd=script_dir.parents[2], env={**env, "FAIL_UV": "1"}, check=True)
+    assert _calls(log) == [[str(script_dir / ".." / "build.py")]]
 
 
-@pytest.mark.parametrize("failure", ["FAIL_UV", "FAIL_INSTALL", "FAIL_BUILD"])
+@pytest.mark.parametrize("failure", ["FAIL_UV", "FAIL_BUILD"])
 def test_shell_failure_stops_downstream_steps(shell_build: tuple[Path, dict[str, str], Path], failure: str) -> None:
     script_dir, env, log = shell_build
     result = subprocess.run(["zsh", str(script_dir / "build.sh"), "-z"], env={**env, failure: "1"}, capture_output=True)
@@ -120,48 +107,28 @@ def test_shell_failure_stops_downstream_steps(shell_build: tuple[Path, dict[str,
         assert "package invoked" not in log.read_text()
     if failure == "FAIL_UV":
         assert not log.exists()
-    elif failure == "FAIL_INSTALL":
-        assert "PyInstaller" not in log.read_text()
-
-
-@pytest.mark.parametrize(
-    "value, expected", [("0", False), ("false", False), ("off", False), ("all", "all"), ("1", "all")]
-)
-def test_specs_normalize_debug_mode(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool | str) -> None:
-    monkeypatch.setenv("PYINSTALLER_DEBUG", value)
-    for platform in ("macos", "windows"):
-        tree = ast.parse((ROOT / f"package/{platform}-pyinstaller/image2image.spec").read_text())
-        nodes = [
-            node
-            for node in tree.body
-            if isinstance(node, ast.Assign)
-            and any(
-                isinstance(target, ast.Name) and target.id in {"debug_mode", "DEBUG_MODE"} for target in node.targets
-            )
-        ]
-        scope: dict[str, object] = {"os": os}
-        exec(compile(ast.Module(body=nodes, type_ignores=[]), "debug-mode", "exec"), scope)
-        assert scope["DEBUG_MODE"] == expected
 
 
 @pytest.mark.parametrize(
     "flags, forwarded",
     [
-        (["-u"], ["--update"]),
-        (["-r", "-w", "-j"], ["--update-just-reader", "--update-just-register", "--update-just-app"]),
-        (["-d", "-q", "-i"], ["--update-deps", "--update-qt", "--update-pip"]),
-        (["-p", "-n"], ["--update-pip"]),
+        (["-u"], ["--upgrade"]),
+        (["-c", "-g"], ["--clean", "--debug"]),
+        (["-x"], ["--no-sync"]),
     ],
 )
-def test_shell_forwards_update_flags(
+def test_shell_forwards_build_flags(
     shell_build: tuple[Path, dict[str, str], Path], flags: list[str], forwarded: list[str]
 ) -> None:
-    import json
-
     script_dir, env, log = shell_build
-    subprocess.run(["zsh", str(script_dir / "build.sh"), *flags, "-s"], env=env, check=True)
-    call = json.loads(log.read_text().splitlines()[0])
-    assert call[1:] == [*forwarded, "--bootstrap"]
+    subprocess.run(["zsh", str(script_dir / "build.sh"), *flags], env=env, check=True)
+    assert _calls(log)[0][1:] == forwarded
+
+
+def test_shell_runs_package_step_after_build(shell_build: tuple[Path, dict[str, str], Path]) -> None:
+    script_dir, env, log = shell_build
+    subprocess.run(["zsh", str(script_dir / "build.sh"), "-z"], env=env, check=True)
+    assert log.read_text().splitlines()[-1] == "package invoked"
 
 
 def test_shell_help_does_not_create_environment(shell_build: tuple[Path, dict[str, str], Path]) -> None:
@@ -169,6 +136,30 @@ def test_shell_help_does_not_create_environment(shell_build: tuple[Path, dict[st
     subprocess.run(["zsh", str(script_dir / "build.sh"), "-h"], env=env, check=True, capture_output=True)
     assert not log.exists()
     assert not (script_dir / "venv_package").exists()
+
+
+def _spec_function(name: str) -> object:
+    """Return a top-level function of the spec, without running PyInstaller."""
+    tree = ast.parse((ROOT / "package/image2image.spec").read_text())
+    nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+    scope: dict[str, object] = {"os": os}
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "spec", "exec"), scope)
+    return scope[name]
+
+
+@pytest.mark.parametrize(
+    "value, expected", [("", False), ("0", False), ("false", False), ("off", False), ("all", "all"), ("1", "all")]
+)
+def test_spec_normalizes_debug_mode(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool | str) -> None:
+    monkeypatch.setenv("PYINSTALLER_DEBUG", value)
+    assert _spec_function("_get_pyinstaller_debug_mode")() == expected
+
+
+def test_spec_excludes_pyspa_and_trims_itk() -> None:
+    spec = (ROOT / "package/image2image.spec").read_text()
+    assert '"pyspa"' in spec
+    assert "is_unused_itk_file" in spec
+    assert "upx=True" not in spec
 
 
 @pytest.mark.parametrize("signed, failure", [(False, ""), (True, ""), (True, "codesign"), (False, "hdiutil")])

@@ -83,7 +83,7 @@ def test_mac_hook_preserves_native_extension_and_pytsf_library(
 def test_imzy_hook_rejects_missing_rust_backend(hook_tools: SimpleNamespace) -> None:
     hook_tools.can_import_module.return_value = False
 
-    with pytest.raises(RuntimeError, match="--update-deps"):
+    with pytest.raises(RuntimeError, match="--sync-only"):
         runpy.run_path(str(HOOKS / "hook-imzy.py"))
 
     hook_tools.can_import_module.assert_called_once_with("imzy._imzml_rust")
@@ -95,3 +95,63 @@ def test_imzy_hook_does_not_collect_pyspa(hook_tools: SimpleNamespace) -> None:
     assert not any(name.startswith("pyspa") for name in hook["hiddenimports"])
     assert not any("pyspa" in source for source, _ in hook["datas"])
     assert not any(call.args[0] == "pyspa" for call in hook_tools.copy_metadata.call_args_list)
+
+
+def test_own_hook_collects_installed_libraries_and_skips_imzy_data(
+    monkeypatch: pytest.MonkeyPatch, hook_tools: SimpleNamespace
+) -> None:
+    from image2image.utils import selftest
+
+    monkeypatch.setattr(selftest, "OWN_PACKAGES", ("image2image", "imzy", "library_that_is_not_installed"))
+    hook_tools.collect_submodules.side_effect = lambda name, **_kwargs: [name, f"{name}.sub"]
+    hook_tools.collect_data_files.side_effect = lambda name: [(f"/{name}/data.json", name)]
+
+    hook = runpy.run_path(str(HOOKS / "hook-own.py"))
+
+    assert hook["hiddenimports"] == ["image2image", "image2image.sub", "imzy", "imzy.sub"]
+    assert ("/image2image/data.json", "image2image") in hook["datas"]
+    assert ("/imzy/data.json", "imzy") not in hook["datas"]  # hook-imzy filters imzy files per platform
+    assert ("/imzy.dist-info", "imzy.dist-info") in hook["datas"]
+    assert hook_tools.collect_submodules.call_args.kwargs["filter"] is selftest.is_packaged
+
+
+def test_itk_trim_drops_every_file_of_an_unused_module() -> None:
+    sys.path.insert(0, str(HOOKS.parent))
+    from itk_trim import UNUSED_MODULES, is_unused_itk_file
+
+    kept = [
+        "itk/_ITKCommonPython.abi3.so",
+        "itk/ITKCommonPython.py",
+        "itk/Configuration/ITKCommonConfig.py",
+        "itk/itkLabelMapFilterPython.py",
+        "other/_ITKLabelMapPython.abi3.so",
+    ]
+    dropped = [
+        "itk/_ITKLabelMapPython.abi3.so",
+        "itk\\_ITKLabelMapPython.pyd",
+        "itk/ITKLabelMapPython.py",
+        "itk/Configuration/ITKLabelMapConfig.py",
+        "itk/Configuration/ITKLabelMap_snake_case.py",
+    ]
+
+    assert [name for name in kept + dropped if is_unused_itk_file(name)] == dropped
+    assert "Elastix" not in UNUSED_MODULES
+
+
+def test_rasterio_copies_of_shared_libraries_are_preferred() -> None:
+    sys.path.insert(0, str(HOOKS.parent))
+    from library_copies import prefer_library_copies
+
+    toc = [
+        ("imagecodecs/.dylibs/libzstd.1.5.7.dylib", "/site/imagecodecs/.dylibs/libzstd.1.5.7.dylib", "BINARY"),
+        ("rasterio/.dylibs/libzstd.1.5.7.dylib", "/site/rasterio/.dylibs/libzstd.1.5.7.dylib", "BINARY"),
+        ("libzstd.1.5.7.dylib", "imagecodecs/.dylibs/libzstd.1.5.7.dylib", "SYMLINK"),
+        ("libblosc2.2.23.0.dylib", "imagecodecs/.dylibs/libblosc2.2.23.0.dylib", "SYMLINK"),
+        ("libgif.7.2.0.dylib", "imagecodecs/.dylibs/libgif.7.2.0.dylib", "SYMLINK"),
+    ]
+
+    result = prefer_library_copies(toc, toc[:2])
+
+    assert result[2] == ("libzstd.1.5.7.dylib", "rasterio/.dylibs/libzstd.1.5.7.dylib", "SYMLINK")
+    assert result[:2] == toc[:2]
+    assert result[3:] == toc[3:]  # libblosc2 is another library; libgif has no preferred copy

@@ -36,7 +36,7 @@ def filter_imzy_data(data: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 if not can_import_module("imzy._imzml_rust"):
-    raise RuntimeError("The imzy Rust extension is required. Run the packaging installer with --update-deps.")
+    raise RuntimeError("The imzy Rust extension is required. Sync the environment: package/build.py --sync-only.")
 
 hiddenimports = ["imzy", "imzy._imzml_rust", *collect_submodules("pytsf")]
 datas = (

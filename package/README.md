@@ -1,96 +1,75 @@
 # Application packaging
 
-image2image uses PyInstaller for local macOS arm64 and Windows x64 builds. Each
-platform directory owns its `venv_package`, `build`, and `dist` directories.
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) first.
+image2image is packaged with PyInstaller for macOS arm64 and Windows x64. CI also builds Linux on release tags.
 
-## First build
+- `build.py` is the one build script: it syncs the packaging environment, records the modules the self-test
+  expects, runs PyInstaller and runs the self-test inside the packaged app.
+- `sync.py` syncs the packaging environment.
+- `image2image.spec` is the one PyInstaller spec, with platform branches. CI runs it directly.
+- `requirements.in` lists what the packaged app needs; `requirements.txt` is the lock compiled from it.
+- `_hooks` and `_runtimehooks` hold the PyInstaller hooks; `itk_trim.py` leaves unused ITK modules out, and
+  `library_copies.py` picks one copy of the shared libraries that rasterio and imagecodecs both ship.
+- `macos-pyinstaller` and `windows-pyinstaller` hold the packaging environment (`venv_package`), the build output
+  (`build`, `dist`), and the platform steps: DMG, zip, installer.
 
-Run these commands from any directory, adjusting the repository path as needed:
+## Building
 
-```sh
-/path/to/image2image/package/macos-pyinstaller/build.sh -s
-/path/to/image2image/package/macos-pyinstaller/build.sh -z
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Rust first. Windows also needs the
+Visual Studio C++ build tools and the Windows SDK. The first build creates `venv_package` with Python 3.12.
+
+```shell
+package/macos-pyinstaller/build.sh         # sync and build
+package/macos-pyinstaller/build.sh -z      # sync, build and create the DMG
+package/macos-pyinstaller/build.sh -s      # sync only
 ```
 
 ```powershell
-& C:\path\to\image2image\package\windows-pyinstaller\build.ps1 -no_build
-& C:\path\to\image2image\package\windows-pyinstaller\build.ps1 -zip -installer
+.\package\windows-pyinstaller\build.ps1 -zip -installer
+.\package\windows-pyinstaller\build.ps1 -no_build
 ```
-
-The first invocation creates a uv environment with Python 3.12 and installs all
-packaging dependencies. An interrupted installation with missing distributions
-is bootstrapped again on the next invocation. Later builds reuse installed
-versions and validate native imports and the Qt binding before bundling.
-No activation is required, and an active development environment is not used.
-Set `PACKAGING_PYTHON` before setup to select a different Python version (>=3.12).
-The app's own minimum Python version is unchanged.
-
-Existing Python 3.11 packaging environments must be renamed or removed manually
-before the build script can create their replacement. The former Windows
-repository-root `venv_package` is no longer used. `scripts/create_win_env.ps1`
-forwards to the new Windows setup workflow.
-
-## Local dependencies
-
-Keep these checkouts alongside image2image:
-
-- image2image-io and image2image-reg
-- koyo, qtextra, qtextraplot, ims-utils, and yoki5
-- imzy and timsMac (distribution name `pytsf`)
-
-All local packages are installed non-editably. The shared installer resolves
-these sources together, using their project metadata for registry requirements.
-Local source overrides prevent registry wheels from replacing sibling builds and
-allow the development ims-utils checkout below imzy's declared version minimum.
-Any update needs all listed checkouts to resolve the dependency graph. Registry
-updates follow the current checkout metadata and can update dependencies required
-by the selected projects.
-
-Install Rust and Cargo before setup or local dependency updates. Windows also
-requires Visual Studio C++ build tools and the Windows SDK. Updating imzy/pytsf
-bypasses cached wheels and uses `IMZY_BUILD_RUST=1`. Every build requires imports
-of `imzy._imzml_rust` and `pytsf` to succeed. Use a local dependency update to
-rebuild a missing native backend. Optional annotation backends are not installed.
-
-## Updating and building
 
 | Operation | macOS | Windows |
 | --- | --- | --- |
-| Update everything | `-u` | `-update` |
-| Update all three image2image projects | `-a` | `-update_app` |
-| Update local ecosystem dependencies, including Qt and native backends | `-d` | `-update_deps` |
-| Update registry dependencies and packaging tools | `-i` (`-p` alias) | `-update_pip` |
-| Update Qt helpers | `-q` | `-update_qt` |
-| Update only image2image | `-j` | `-update_just_app` |
-| Update only image2image-io | `-r` | `-update_just_reader` |
-| Update only image2image-reg | `-w` | `-update_just_register` |
-| Set up/update without building | `-s` | `-no_build` |
-| Debug output | `-g` | `-debug` |
+| Re-resolve the lock with newer registry packages | `-u` | `-upgrade` |
+| Discard the PyInstaller cache | `-c` | `-clean` |
+| Sync without building | `-s` | `-no_build` |
+| Build without syncing | `-x` | `-no_sync` |
+| PyInstaller debug output | `-g` | `-debug` |
 | Package | `-z` (DMG) | `-zip`, `-installer` |
 | Launch after building | `-l` | `-run` |
-| Help | `-h` | `-help` |
 
-The legacy macOS `-n` option is accepted; documentation is not bundled.
-Windows `-activate` only creates/activates the environment, without installation.
-Dot-source that command if activation should persist in the current shell.
+The wrappers call `build.py` with the packaging interpreter, which can also be run directly:
+`package/macos-pyinstaller/venv_package/bin/python package/build.py --help`.
 
-The shared installer can also be called directly with the packaging interpreter:
+PyInstaller keeps its analysis cache in the platform `build` directory between builds. Use `-c` / `-clean` when
+a build behaves oddly after changing hooks.
 
-```sh
-package/macos-pyinstaller/venv_package/bin/python package/install_dependencies.py --update-app
-package/macos-pyinstaller/venv_package/bin/python package/install_dependencies.py --update-deps --dry-run
+## Packaging environment
+
+Every build starts with a sync, which makes `venv_package` match `requirements.txt` exactly: missing packages
+are installed, extra ones removed. Sibling libraries are installed non-editably from their checkouts next to this
+repository (`pytsf` from `timsMac`). A sibling is rebuilt only when its git commit moved since the previous sync,
+or when it has uncommitted changes, so a sync where nothing moved takes seconds.
+
+- Changed `requirements.in`, or want newer registry packages: build with `-u` / `-upgrade`, review the diff of
+  `requirements.txt` and commit it.
+- imzy is built with `IMZY_BUILD_RUST=1`; the sync fails when `imzy._imzml_rust` or `pytsf` does not import.
+
+## Self-test
+
+Before PyInstaller runs, the build records the modules of our own libraries that import in the packaging
+environment into `image2image/_build_modules.json`, which is bundled. After PyInstaller, the build runs
+`image2image self-test` inside the packaged app: it imports every recorded module and runs one small elastix
+registration. A missing import or data file, a clashing shared library, or an ITK module that `itk_trim.py`
+should have kept, fails the build here and not on a user's machine. Run it by hand with:
+
+```shell
+package/macos-pyinstaller/dist/image2image.app/Contents/MacOS/image2image_ self-test
 ```
 
-```powershell
-& package\windows-pyinstaller\venv_package\Scripts\python.exe package\install_dependencies.py --update-qt
-```
-
-There is no bundler argument. Hyphenated flags, underscore aliases, and the old
-single-dash Python installer flags are accepted. `--bootstrap` installs everything.
-`--dry-run` prints the requested commands and local overrides without creating
-files, installing packages, or importing native modules. It can run outside the
-packaging environment; it does not perform dependency resolution.
+`hook-own.py` includes every module of our own libraries. `hook-imzy.py` includes imzy's Rust extension and
+`pytsf`, and collects vendor shared libraries per platform: Bruker libraries are excluded on macOS, which uses
+`pytsf`, and Waters libraries are included only on Windows.
 
 ## Outputs and signing
 
@@ -100,27 +79,18 @@ Outputs live in each platform's `dist` directory:
 - Windows: `image2image/image2image.exe`, `image2image-v<VERSION>-win_amd64.zip`,
   and `image2image-<VERSION>-win_amd64-setup.exe`
 
-`package.sh`, `zip.ps1`, and `installer.ps1` can package an existing build without
-rebuilding it. The DMG copies the bundle into temporary staging and preserves the
-original `.app`. Set `MACOS_SIGN_IDENTITY` to sign and verify the staged app with
-your Developer ID identity; without it, the DMG is for unsigned local use.
-Notarization is not performed.
+`package.sh`, `zip.py` and `installer.ps1` package an existing build without rebuilding it. The DMG copies the
+bundle into temporary staging and preserves the original `.app`. Set `MACOS_SIGN_IDENTITY` to sign and verify the
+staged app with your Developer ID identity; without it, the DMG is for unsigned local use. Notarization is not
+performed.
 
-Windows installers require Inno Setup 6. `installer.ps1` searches PATH and the
-standard installation directories; pass `-InnoSetupCompiler` to override it.
-The installer retains its existing AppId, per-user installation, shortcuts, and
-file context menus. Windows code signing is not included.
+Windows installers require Inno Setup 6. `installer.ps1` searches PATH and the standard installation directories;
+pass `-InnoSetupCompiler` to override it. Windows code signing is not included.
 
-## Frozen reader support
-
-The shared PyInstaller hooks include imzy's Rust extension, pytsf modules and
-metadata, and bundled shared libraries. Bruker vendor libraries are excluded on
-macOS, which uses pytsf; Waters vendor libraries are included only on Windows.
-The specs explicitly exclude pyspa. The universal spec remains available for the
-separate release CI and Linux workflows; those workflows are not migrated here.
+## Tests
 
 Packaging unit tests do not need GUI plugins:
 
 ```sh
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest tests/test_package_installer.py tests/test_package_hooks.py tests/test_package_scripts.py
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest tests/test_package_*.py tests/test_selftest.py
 ```

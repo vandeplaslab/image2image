@@ -180,6 +180,26 @@ from image2image.serial_cli import serial
 
 cli.add_command(serial, help_group="Registration")
 
+
+@click.command("self-test", hidden=True)
+@click.option(
+    "--record",
+    type=click.Path(dir_okay=False, writable=True),
+    default=None,
+    help="Write the modules that import in this environment to a JSON file and exit.",
+)
+def selftest(record: str | None) -> None:
+    """Check that this installation is complete: imports and image registration."""
+    from image2image.utils.selftest import record_modules, run_self_test
+
+    if record:
+        click.echo(f"Recorded {len(record_modules(record))} importable modules to {record}")
+        return
+    sys.exit(0 if run_self_test(click.echo) else 1)
+
+
+cli.add_command(selftest, help_group="Utility")
+
 merge = None
 if is_installed("image2image_io"):
     from image2image_io.cli import (  # type: ignore[assignment]
