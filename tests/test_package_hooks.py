@@ -145,13 +145,16 @@ def test_rasterio_copies_of_shared_libraries_are_preferred() -> None:
     toc = [
         ("imagecodecs/.dylibs/libzstd.1.5.7.dylib", "/site/imagecodecs/.dylibs/libzstd.1.5.7.dylib", "BINARY"),
         ("rasterio/.dylibs/libzstd.1.5.7.dylib", "/site/rasterio/.dylibs/libzstd.1.5.7.dylib", "BINARY"),
+        ("rasterio/.dylibs/libblosc.1.21.6.dylib", "/site/rasterio/.dylibs/libblosc.1.21.6.dylib", "BINARY"),
         ("libzstd.1.5.7.dylib", "imagecodecs/.dylibs/libzstd.1.5.7.dylib", "SYMLINK"),
+        ("libblosc.1.21.7.dylib", "imagecodecs/.dylibs/libblosc.1.21.7.dylib", "SYMLINK"),
         ("libblosc2.2.23.0.dylib", "imagecodecs/.dylibs/libblosc2.2.23.0.dylib", "SYMLINK"),
         ("libgif.7.2.0.dylib", "imagecodecs/.dylibs/libgif.7.2.0.dylib", "SYMLINK"),
     ]
 
-    result = prefer_library_copies(toc, toc[:2])
+    result = prefer_library_copies(toc, toc[:3])
 
-    assert result[2] == ("libzstd.1.5.7.dylib", "rasterio/.dylibs/libzstd.1.5.7.dylib", "SYMLINK")
-    assert result[:2] == toc[:2]
-    assert result[3:] == toc[3:]  # libblosc2 is another library; libgif has no preferred copy
+    assert result[3] == ("libzstd.1.5.7.dylib", "rasterio/.dylibs/libzstd.1.5.7.dylib", "SYMLINK")
+    assert result[:3] == toc[:3]
+    # another libblosc version does not collide; libblosc2 is another library; libgif has no preferred copy
+    assert result[4:] == toc[4:]

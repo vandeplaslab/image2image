@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -33,7 +35,9 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(build, "PYTHON", python)
     monkeypatch.setattr(build, "require_supported_platform", lambda: None)
     monkeypatch.setattr(build, "installed_package_dir", lambda: tmp_path)
-    for name in ("record_expected_modules", "run_pyinstaller", "run_self_test"):
+    monkeypatch.setattr(build, "checkout_state", lambda: {"image2image": {"commit": "abc", "dirty": False}})
+    monkeypatch.setattr(build, "changed_siblings", lambda *_a: [])
+    for name in ("write_build_manifest", "record_expected_modules", "run_pyinstaller", "run_self_test"):
         monkeypatch.setattr(build, name, lambda *_a, _name=name, **_k: called.append(_name))
     monkeypatch.setattr(build, "sync_environment", lambda *_a, **_k: called.append("sync") or [])
     return called
@@ -42,7 +46,59 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_build_records_modules_before_pyinstaller_and_self_tests_after(steps: list[str]) -> None:
     assert build.main([]) == 0
 
-    assert steps == ["sync", "record_expected_modules", "run_pyinstaller", "run_self_test"]
+    assert steps == ["sync", "write_build_manifest", "record_expected_modules", "run_pyinstaller", "run_self_test"]
+
+
+def _dirty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(build, "checkout_state", lambda: {"koyo": {"commit": "abc", "dirty": True}})
+
+
+def test_release_build_refuses_dirty_checkouts(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    _dirty(monkeypatch)
+
+    assert build.main([]) == 1
+
+    assert steps == []
+    assert "koyo" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [["--dev"], ["--sync-only"]])
+def test_dirty_checkouts_are_allowed_for_dev_builds_and_syncs(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    _dirty(monkeypatch)
+
+    assert build.main(flags) == 0
+
+    assert steps[0] == "sync"
+
+
+def test_release_build_without_sync_refuses_moved_checkouts(
+    steps: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setattr(build, "changed_siblings", lambda *_a: ["qtextra"])
+
+    assert build.main(["--no-sync"]) == 1
+    assert build.main(["--no-sync", "--dev"]) == 0
+
+    assert "qtextra" in capsys.readouterr().err
+
+
+def test_manifest_records_kind_packages_and_checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = json.dumps([{"name": "numpy", "version": "2.3.5"}])
+    monkeypatch.setattr(
+        build.subprocess, "run", lambda command, **_k: subprocess.CompletedProcess(command, 0, stdout=listing)
+    )
+    vcs = {"koyo": {"commit": "abc", "dirty": False}}
+
+    build.write_build_manifest(tmp_path, vcs, release=True)
+
+    manifest = json.loads((tmp_path / build.MANIFEST_FILENAME).read_text())
+    assert manifest == {"schema_version": 1, "kind": "release", "packages": {"numpy": "2.3.5"}, "vcs": vcs}
+    # package.sh checks this exact text before notarizing
+    assert '"kind": "release"' in (tmp_path / build.MANIFEST_FILENAME).read_text()
 
 
 def test_sync_only_stops_after_sync(steps: list[str]) -> None:

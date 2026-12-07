@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ "${1:-}" == -h ]]; then
-  echo 'Usage: package.sh (set MACOS_SIGN_IDENTITY to sign the app before packaging)'
+  echo 'Usage: package.sh (set MACOS_SIGN_IDENTITY to sign the app, and MACOS_NOTARY_PROFILE to notarize the DMG)'
   exit 0
 fi
 if [[ $# -gt 0 ]]; then
@@ -19,6 +19,19 @@ if [[ ! -d "$app_bundle" || ! -x "$python" ]]; then
 fi
 version="$("$python" -c 'import image2image; print(image2image.__version__)')"
 output="$script_dir/dist/image2image-v${version}-macosx_arm64.dmg"
+# a notarytool keychain profile, created once with: xcrun notarytool store-credentials <profile>
+notary_profile="${MACOS_NOTARY_PROFILE:-}"
+if [[ -n "$notary_profile" ]]; then
+  if [[ -z "${MACOS_SIGN_IDENTITY:-}" ]]; then
+    echo 'MACOS_NOTARY_PROFILE needs MACOS_SIGN_IDENTITY: only a signed app can be notarized.' >&2
+    exit 1
+  fi
+  manifest="$app_bundle/Contents/Resources/image2image/_build_environment.json"
+  if ! grep -q '"kind": "release"' "$manifest" 2>/dev/null; then
+    echo 'Only release builds are notarized; rebuild without -D.' >&2
+    exit 1
+  fi
+fi
 work_dir="$(mktemp -d "$script_dir/dist/.dmg-XXXXXX")"
 trap 'rm -rf -- "$work_dir"' EXIT
 mkdir "$work_dir/staging"
@@ -37,3 +50,9 @@ hdiutil create -volname image2image -srcfolder "$work_dir/staging" \
   -format UDZO "$work_dir/tmp.dmg"
 hdiutil convert "$work_dir/tmp.dmg" -format ULFO -ov -o "$output"
 echo "Created DMG: $output"
+if [[ -n "$notary_profile" ]]; then
+  echo 'Notarizing the DMG; this uploads it and can take a while.'
+  xcrun notarytool submit "$output" --keychain-profile "$notary_profile" --wait
+  xcrun stapler staple "$output"
+  echo "Notarized and stapled: $output"
+fi

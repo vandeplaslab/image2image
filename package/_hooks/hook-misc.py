@@ -3,7 +3,7 @@ from importlib.util import find_spec
 
 from PyInstaller.utils.hooks import collect_data_files
 
-hiddenimports = ["glasbey", "freetype", "six"]
+hiddenimports = ["glasbey", "freetype"]
 datas = (
     collect_data_files("freetype")
     + collect_data_files("glasbey")

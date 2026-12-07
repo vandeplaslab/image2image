@@ -2,8 +2,8 @@
 
 image2image is packaged with PyInstaller for macOS arm64 and Windows x64. CI also builds Linux on release tags.
 
-- `build.py` is the one build script: it syncs the packaging environment, records the modules the self-test
-  expects, runs PyInstaller and runs the self-test inside the packaged app.
+- `build.py` is the one build script: it syncs the packaging environment, writes the build manifest, records the
+  modules the self-test expects, runs PyInstaller and runs the self-test inside the packaged app.
 - `sync.py` syncs the packaging environment.
 - `image2image.spec` is the one PyInstaller spec, with platform branches. CI runs it directly.
 - `requirements.in` lists what the packaged app needs; `requirements.txt` is the lock compiled from it.
@@ -18,18 +18,25 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and Rust f
 Visual Studio C++ build tools and the Windows SDK. The first build creates `venv_package` with Python 3.12.
 
 ```shell
-package/macos-pyinstaller/build.sh         # sync and build
-package/macos-pyinstaller/build.sh -z      # sync, build and create the DMG
+package/macos-pyinstaller/build.sh         # release build
+package/macos-pyinstaller/build.sh -z      # release build and DMG
+package/macos-pyinstaller/build.sh -D      # dev build
 package/macos-pyinstaller/build.sh -s      # sync only
 ```
 
 ```powershell
 .\package\windows-pyinstaller\build.ps1 -zip -installer
+.\package\windows-pyinstaller\build.ps1 -dev
 .\package\windows-pyinstaller\build.ps1 -no_build
 ```
 
+A **release build** is what gets distributed. It is refused when image2image or any sibling checkout has
+uncommitted or untracked changes, and, when built without syncing, when a checkout moved since the last sync. A
+**dev build** builds from whatever is checked out; do not distribute one.
+
 | Operation | macOS | Windows |
 | --- | --- | --- |
+| Dev build | `-D` | `-dev` |
 | Re-resolve the lock with newer registry packages | `-u` | `-upgrade` |
 | Discard the PyInstaller cache | `-c` | `-clean` |
 | Sync without building | `-s` | `-no_build` |
@@ -55,10 +62,16 @@ or when it has uncommitted changes, so a sync where nothing moved takes seconds.
   `requirements.txt` and commit it.
 - imzy is built with `IMZY_BUILD_RUST=1`; the sync fails when `imzy._imzml_rust` or `pytsf` does not import.
 
-## Self-test
+## Build manifest and self-test
 
-Before PyInstaller runs, the build records the modules of our own libraries that import in the packaging
-environment into `image2image/_build_modules.json`, which is bundled. After PyInstaller, the build runs
+Before PyInstaller runs, the build writes two files into the installed `image2image` package, and PyInstaller
+bundles them:
+
+- `_build_environment.json`, the build manifest: the build kind (release or dev), the version of every package and
+  the git commit of every sibling. It is what is needed to rebuild a release.
+- `_build_modules.json`: the modules of our own libraries that import in the packaging environment.
+
+After PyInstaller, the build runs
 `image2image self-test` inside the packaged app: it imports every recorded module and runs one small elastix
 registration. A missing import or data file, a clashing shared library, or an ITK module that `itk_trim.py`
 should have kept, fails the build here and not on a user's machine. Run it by hand with:
@@ -81,8 +94,10 @@ Outputs live in each platform's `dist` directory:
 
 `package.sh`, `zip.py` and `installer.ps1` package an existing build without rebuilding it. The DMG copies the
 bundle into temporary staging and preserves the original `.app`. Set `MACOS_SIGN_IDENTITY` to sign and verify the
-staged app with your Developer ID identity; without it, the DMG is for unsigned local use. Notarization is not
-performed.
+staged app with your Developer ID identity; without it, the DMG is for unsigned local use. Set
+`MACOS_NOTARY_PROFILE` as well to notarize and staple the DMG; it names a notarytool keychain profile, created once
+with `xcrun notarytool store-credentials <profile>`. Only signed release builds are notarized: `package.sh` checks
+the build kind in the bundled manifest before creating the DMG.
 
 Windows installers require Inno Setup 6. `installer.ps1` searches PATH and the standard installation directories;
 pass `-InnoSetupCompiler` to override it. Windows code signing is not included.

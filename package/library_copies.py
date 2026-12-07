@@ -6,8 +6,9 @@ directory, so only one copy is ever loaded. imagecodecs' copies lack symbols tha
 (`ZSTD_CCtx_setParameter`), while rasterio's copies export everything imagecodecs' copies do. The symlinks of these
 libraries therefore point at rasterio's copies.
 
-The filter is applied in `image2image.spec`; the import check of `image2image self-test` fails if a copy is missing
-symbols.
+Only a symlink whose file name, version included, matches a copy of the preferred package is changed: libraries
+with the same name but another version do not collide. The filter is applied in `image2image.spec`; the import
+check of `image2image self-test` fails if a copy is missing symbols.
 """
 
 from __future__ import annotations
@@ -21,15 +22,15 @@ PREFERRED_COPIES = {"libblosc": "rasterio", "libzstd": "rasterio"}
 TocEntry = tuple[str, str, str]
 
 
-def _library_name(destination: str) -> str:
-    """Return the library name without directory and version, e.g. `libzstd` for `x/libzstd.1.5.7.dylib`."""
-    return PurePosixPath(destination.replace("\\", "/")).name.split(".")[0]
+def _path(destination: str) -> PurePosixPath:
+    """Return a PyInstaller destination as a POSIX path, also on Windows."""
+    return PurePosixPath(destination.replace("\\", "/"))
 
 
 def prefer_library_copies(
     toc: Sequence[TocEntry], binaries: Sequence[TocEntry], preferred: dict[str, str] = PREFERRED_COPIES
 ) -> list[TocEntry]:
-    """Point the top-level symlink of each preferred library at the copy of the preferred package.
+    """Point the top-level symlink of each preferred library at the copy of the preferred package with the same file name.
 
     Parameters
     ----------
@@ -42,14 +43,15 @@ def prefer_library_copies(
         Package whose copy to use, by library name without version.
     """
     copies = {
-        (_library_name(dest), PurePosixPath(dest.replace("\\", "/")).parts[0]): dest
+        (_path(dest).name, _path(dest).parts[0]): dest
         for dest, _source, typecode in binaries
-        if typecode == "BINARY" and "/" in dest.replace("\\", "/")
+        if typecode == "BINARY" and len(_path(dest).parts) > 1
     }
     result = []
     for dest, source, typecode in toc:
-        name = _library_name(dest)
-        if typecode == "SYMLINK" and (name, preferred.get(name)) in copies:
-            source = copies[(name, preferred[name])]
+        filename = _path(dest).name
+        key = (filename, preferred.get(filename.split(".")[0]))
+        if typecode == "SYMLINK" and key in copies:
+            source = copies[key]
         result.append((dest, source, typecode))
     return result

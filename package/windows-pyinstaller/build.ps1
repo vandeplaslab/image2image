@@ -1,4 +1,5 @@
 param (
+    [switch]$dev,
     [switch]$upgrade,
     [switch]$clean,
     [switch]$no_build,
@@ -15,10 +16,11 @@ $ErrorActionPreference = "Stop"
 
 if ($help) {
     Write-Output @"
-Usage: build.ps1 [-upgrade] [-clean] [-no_build] [-no_sync] [-debug] [-zip] [-installer] [-run]
+Usage: build.ps1 [-dev] [-upgrade] [-clean] [-no_build] [-no_sync] [-debug] [-zip] [-installer] [-run]
 
 The work is done by package\build.py; this wrapper adds the zip archive and the installer.
 
+  -dev: Dev build: uncommitted changes allowed.
   -upgrade: Re-resolve requirements.txt with newer registry packages.
   -clean: Discard the PyInstaller cache before building.
   -no_build: Sync the packaging environment without building.
@@ -42,6 +44,7 @@ if (-not (Test-Path $python -PathType Leaf)) {
 }
 
 [string[]]$build_args = @()
+if ($dev) { $build_args += "--dev" }
 if ($upgrade) { $build_args += "--upgrade" }
 if ($clean) { $build_args += "--clean" }
 if ($no_build) { $build_args += "--sync-only" }

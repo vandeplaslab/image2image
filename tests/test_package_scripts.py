@@ -115,6 +115,7 @@ def test_shell_failure_stops_downstream_steps(shell_build: tuple[Path, dict[str,
         (["-u"], ["--upgrade"]),
         (["-c", "-g"], ["--clean", "--debug"]),
         (["-x"], ["--no-sync"]),
+        (["-D"], ["--dev"]),
     ],
 )
 def test_shell_forwards_build_flags(
@@ -162,8 +163,8 @@ def test_spec_excludes_pyspa_and_trims_itk() -> None:
     assert "upx=True" not in spec
 
 
-@pytest.mark.parametrize("signed, failure", [(False, ""), (True, ""), (True, "codesign"), (False, "hdiutil")])
-def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, failure: str) -> None:
+def _dmg_setup(tmp_path: Path, manifest: str | None = None) -> tuple[Path, Path, Path, dict[str, str]]:
+    """Copy package.sh next to a fake app and stub the macOS tools; return script dir, app, log and environment."""
     if not shutil.which("zsh"):
         pytest.skip("zsh is required for macOS script tests")
     script_dir = tmp_path / "packaging with spaces"
@@ -173,6 +174,10 @@ def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, f
     app = script_dir / "dist" / "image2image.app"
     app.mkdir(parents=True)
     (app / "executable").write_text("original")
+    if manifest is not None:
+        resources = app / "Contents" / "Resources" / "image2image"
+        resources.mkdir(parents=True)
+        (resources / "_build_environment.json").write_text(manifest)
     venv = script_dir / "venv_package" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text("#!/bin/sh\necho 0.3.0\n")
@@ -181,7 +186,7 @@ def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, f
     stubs.mkdir()
     (stubs / "ditto").write_text('#!/bin/sh\ncp -R "$1" "$2"\n')
     log = tmp_path / "commands.log"
-    for name in ("codesign", "hdiutil"):
+    for name in ("codesign", "hdiutil", "xcrun"):
         (stubs / name).write_text(
             f'#!/bin/sh\necho "{name} $*" >> "$DMG_LOG"\n'
             f'[ "$FAIL_COMMAND" != "{name}" ] || exit 1\n'
@@ -189,13 +194,14 @@ def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, f
         )
     for path in stubs.iterdir():
         path.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
-        "MACOS_SIGN_IDENTITY": "Test Identity" if signed else "",
-        "FAIL_COMMAND": failure,
-        "DMG_LOG": str(log),
-    }
+    env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "DMG_LOG": str(log)}
+    return script_dir, app, log, env
+
+
+@pytest.mark.parametrize("signed, failure", [(False, ""), (True, ""), (True, "codesign"), (False, "hdiutil")])
+def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, failure: str) -> None:
+    script_dir, app, log, env = _dmg_setup(tmp_path)
+    env.update({"MACOS_SIGN_IDENTITY": "Test Identity" if signed else "", "FAIL_COMMAND": failure})
     result = subprocess.run(["zsh", str(script_dir / "package.sh")], cwd=tmp_path, env=env, capture_output=True)
     assert result.returncode == (1 if failure else 0), result.stderr.decode()
     assert (app / "executable").read_text() == "original"
@@ -205,3 +211,33 @@ def test_dmg_staging_preserves_app_and_cleans_up(tmp_path: Path, signed: bool, f
         assert "codesign --verify --deep --strict" in log.read_text()
     if not signed:
         assert "codesign" not in log.read_text()
+    assert "xcrun" not in log.read_text()
+
+
+def test_dmg_of_signed_release_build_is_notarized_and_stapled(tmp_path: Path) -> None:
+    script_dir, _app, log, env = _dmg_setup(tmp_path, manifest='{\n "kind": "release"\n}')
+    env.update({"MACOS_SIGN_IDENTITY": "Test Identity", "MACOS_NOTARY_PROFILE": "notary", "FAIL_COMMAND": ""})
+    result = subprocess.run(["zsh", str(script_dir / "package.sh")], cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+    dmg = script_dir / "dist" / "image2image-v0.3.0-macosx_arm64.dmg"
+    assert f"xcrun notarytool submit {dmg} --keychain-profile notary --wait" in log.read_text()
+    assert f"xcrun stapler staple {dmg}" in log.read_text()
+
+
+@pytest.mark.parametrize(
+    "manifest, identity, message",
+    [
+        ('{\n "kind": "dev"\n}', "Test Identity", "Only release builds"),
+        (None, "Test Identity", "Only release builds"),
+        ('{\n "kind": "release"\n}', "", "needs MACOS_SIGN_IDENTITY"),
+    ],
+)
+def test_dmg_notarization_is_refused_before_packaging(
+    tmp_path: Path, manifest: str | None, identity: str, message: str
+) -> None:
+    script_dir, _app, log, env = _dmg_setup(tmp_path, manifest=manifest)
+    env.update({"MACOS_SIGN_IDENTITY": identity, "MACOS_NOTARY_PROFILE": "notary", "FAIL_COMMAND": ""})
+    result = subprocess.run(["zsh", str(script_dir / "package.sh")], cwd=tmp_path, env=env, capture_output=True)
+    assert result.returncode == 1
+    assert message in result.stderr.decode()
+    assert not log.exists()

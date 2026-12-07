@@ -8,8 +8,9 @@ build_args=()
 package=false
 run=false
 
-while getopts ':ucsxgzlh' opt; do
+while getopts ':Ducsxgzlh' opt; do
   case "$opt" in
+    D) build_args+=(--dev);;
     u) build_args+=(--upgrade);;
     c) build_args+=(--clean);;
     s) build_args+=(--sync-only);;
@@ -19,13 +20,14 @@ while getopts ':ucsxgzlh' opt; do
     l) run=true;;
     h)
       cat <<'HELP'
-Usage: build.sh [-u] [-c] [-s] [-x] [-g] [-z] [-l]
+Usage: build.sh [-D] [-u] [-c] [-s] [-x] [-g] [-z] [-l]
+  -D  Dev build: uncommitted changes allowed, never notarized
   -u  Re-resolve requirements.txt with newer registry packages
   -c  Discard the PyInstaller cache before building
   -s  Sync the packaging environment without building
   -x  Do not sync the packaging environment
   -g  Enable PyInstaller debug output
-  -z  Create a DMG after building (MACOS_SIGN_IDENTITY enables signing)
+  -z  Create a DMG after building (MACOS_SIGN_IDENTITY signs, MACOS_NOTARY_PROFILE notarizes)
   -l  Launch the app after building
   -h  Show help
 
