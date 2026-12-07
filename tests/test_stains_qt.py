@@ -21,10 +21,14 @@ from test_stains import make_stain_pyramid, make_stain_source, mixture
 
 
 @pytest.fixture
-def stains_window(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ImageStainsWindow:
+def stains_window(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skip_hidden_canvas_gpu_sync: None
+) -> ImageStainsWindow:
     monkeypatch.setattr(StainsConfig, "USER_CONFIG_DIR", tmp_path)
     monkeypatch.setattr("vispy.app.canvas.get_dpi", lambda **_kwargs: 96)
     window = ImageStainsWindow(run_check_version=False)
+    # Keep the queued preview and its worker lifecycle without the UI debounce delay.
+    window.preview_timer.setInterval(0)
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
     window.output_directory.setText(str(tmp_path / "out"))
 

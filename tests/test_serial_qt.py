@@ -47,6 +47,7 @@ def test_legacy_window_stays_available(qtbot: QtBot) -> None:
 
 
 @pytest.mark.parametrize("rgb", [False, True])
+@pytest.mark.usefixtures("skip_hidden_canvas_gpu_sync")
 def test_volume_views_and_reopen(qtbot: QtBot, tmp_path: Path, rgb: bool) -> None:
     from image2image_io.volume import write_volume
 
@@ -86,6 +87,7 @@ def test_volume_views_and_reopen(qtbot: QtBot, tmp_path: Path, rgb: bool) -> Non
     widget.dispose()
 
 
+@pytest.mark.usefixtures("skip_hidden_canvas_gpu_sync")
 def test_real_queue_reconstruction_and_cancellation(qtbot: QtBot, tmp_path: Path) -> None:
     from image2image_io.volume import open_volume
     from qtextra.typing import TaskState

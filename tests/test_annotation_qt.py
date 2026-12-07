@@ -19,6 +19,7 @@ from qtpy.QtCore import QEvent, QLockFile, QMimeData, QPoint, QPointF, Qt, QUrl
 from qtpy.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QDialog,
@@ -1839,12 +1840,16 @@ def test_shortcuts_leave_active_table_editor_alone(editor: ImageAnnotationWindow
     _annotation_canvas(editor, qtbot)
     editor.add_geometry(box(5, 5, 20, 20))
     table = editor.objects
-    table.edit(table.proxy.index(0, 2))
-    combo = table.findChild(QComboBox)
+    cell = table.proxy.index(0, table.config.find_col_id("class"))
+    table.setCurrentIndex(cell)
+    table.setFocus()
+    table.edit(cell)
+    combo = table.viewport().findChild(QComboBox)
     assert combo is not None
-    qtbot.waitUntil(combo.view().isVisible)
-    combo.hidePopup()
-    combo.setFocus()
+    assert table.state() == QAbstractItemView.State.EditingState
+    assert combo.hasFocus()
+    # Deliver the key while the inline editor has focus, before the delegate's queued popup opens.
+    assert QApplication.activePopupWidget() is None
     qtbot.keyClick(combo, Qt.Key.Key_B)
     assert editor.tool.currentText() == "Interact"
 

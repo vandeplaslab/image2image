@@ -39,7 +39,7 @@ from test_validation import make_elastix_project, make_validation_session, make_
 
 
 @pytest.fixture
-def validation_window(qtbot: QtBot) -> ImageValidationWindow:
+def validation_window(qtbot: QtBot, skip_hidden_canvas_gpu_sync: None) -> ImageValidationWindow:
     window = ImageValidationWindow(run_check_version=False)
 
     def before_close(widget: ImageValidationWindow) -> None:
