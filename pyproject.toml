@@ -323,6 +323,5 @@ ignore = [
     "CITATION.cff",
     "Makefile",
     "justfile",
-    "uvbox.toml",
     "requirements-docs.txt",
 ]

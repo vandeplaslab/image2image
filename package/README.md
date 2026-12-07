@@ -5,7 +5,7 @@ image2image is packaged with PyInstaller for macOS arm64 and Windows x64. CI als
 - `build.py` is the one build script: it syncs the packaging environment, writes the build manifest, records the
   modules the self-test expects, runs PyInstaller and runs the self-test inside the packaged app.
 - `sync.py` syncs the packaging environment.
-- `image2image.spec` is the one PyInstaller spec, with platform branches. CI runs it directly.
+- `image2image.spec` is the one PyInstaller spec, with platform branches. CI runs it directly (see below).
 - `requirements.in` lists what the packaged app needs; `requirements.txt` is the lock compiled from it.
 - `_hooks` and `_runtimehooks` hold the PyInstaller hooks; `itk_trim.py` leaves unused ITK modules out, and
   `library_copies.py` picks one copy of the shared libraries that rasterio and imagecodecs both ship.
@@ -101,6 +101,15 @@ the build kind in the bundled manifest before creating the DMG.
 
 Windows installers require Inno Setup 6. `installer.ps1` searches PATH and the standard installation directories;
 pass `-InnoSetupCompiler` to override it. Windows code signing is not included.
+
+## CI builds
+
+`.github/workflows/ci.yml` builds macOS, Windows and Linux on release tags, and on a manual run of the workflow
+(Actions > Test > Run workflow) to try a build without releasing. CI has no sibling checkouts, so it installs our own
+libraries from PyPI and every other package at the version locked in `requirements.txt` (used as constraints). It
+then records the expected modules, runs PyInstaller and runs the self-test in the packaged app, as a local build
+does. On macOS the self-test runs after signing, then the DMG is notarized. A release tag without the Apple signing
+secrets fails; a manual run builds an unsigned DMG.
 
 ## Tests
 

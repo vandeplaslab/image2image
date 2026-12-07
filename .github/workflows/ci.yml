@@ -57,20 +57,32 @@ jobs:
           path: ./.coverage*
           include-hidden-files: true
 
-  # Build PyInstaller apps
+  # Build PyInstaller apps: on release tags, or by hand (Actions > Test > Run workflow) to try a build
   pyinstaller_build:
-    name: Build (PyInstaller)
-    needs: [deploy_test, deploy]
-    if: success() && github.event_name != 'schedule' && startsWith(github.ref, 'refs/tags/')
+    name: Build (PyInstaller ${{ matrix.os }})
+    needs: [check-manifest, test_uv]
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      QT_API: pyqt6
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        include:
+          - os: macos-latest
+            executable: dist/image2image.app/Contents/MacOS/image2image_
+          - os: windows-latest
+            executable: dist/image2image/image2image.exe
+          - os: ubuntu-latest
+            executable: dist/image2image/image2image
 
     steps:
     - uses: gerlero/brew-install@v1
-      if: matrix.os == 'macos-latest'
+      if: runner.os == 'macOS'
       with:
         packages: create-dmg
 
@@ -79,10 +91,10 @@ jobs:
       with:
         enable-cache: true
         activate-environment: true
-        python-version: "3.11"
+        python-version: "3.12"
     - uses: tlambert03/setup-qt-libs@v1
     - name: Install Windows OpenGL
-      if: matrix.os == 'windows-latest'
+      if: runner.os == 'Windows'
       run: |
         git clone --depth 1 https://github.com/pyvista/gl-ci-helpers.git
         powershell gl-ci-helpers/appveyor/install_opengl.ps1
@@ -93,87 +105,42 @@ jobs:
         qt: true
 
     - name: Check secrets availability
-      shell: bash
+      if: runner.os == 'macOS'
       run: |
         if [ -n '${{ secrets.APPLE_APPLICATION_CERTIFICATE_BASE64 }}' ] && \
            [ -n '${{ secrets.APPLE_INSTALLER_CERTIFICATE_BASE64 }}' ]   && \
            [ -n '${{ secrets.APPLE_INSTALLER_CERTIFICATE_PASSWORD }}' ] && \
            [ -n '${{ secrets.APPLE_NOTARIZATION_USERNAME }}' ] && \
            [ -n '${{ secrets.APPLE_NOTARIZATION_PASSWORD }}' ] && \
+           [ -n '${{ secrets.APPLE_NOTARIZATION_TEAM_ID }}' ] && \
            [ -n '${{ secrets.TEMP_KEYCHAIN_PASSWORD }}' ]; then
             echo "SIGNING_SECRETS_AVAILABLE=1" >> $GITHUB_ENV
+        elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "::error::Release builds must be signed and notarized, but the Apple secrets are missing."
+            exit 1
         fi
 
+    # The same packages as a local build: our own libraries from PyPI instead of sibling checkouts, everything else
+    # at the versions locked in package/requirements.txt. Run from package/, as requirements.in paths are relative.
     - name: Install dependencies
-      if: matrix.os != 'windows-latest'
-      run: | 
-        uv pip install pyinstaller
-        uv pip install --no-sources ".[pyqt6]"
-
-    - name: Install dependecies (Windows - temporary)
-      if: matrix.os == 'windows-latest'
+      working-directory: package
       run: |
-        uv pip install pyinstaller
-        uv pip install --no-sources ".[pyqt6]"
+        grep -E '^[A-Za-z0-9]' requirements.txt > "$RUNNER_TEMP/constraints.txt"
+        sed -E '/^image2image\[/!s/ @ \.\.[^ ;]*//' requirements.in > "$RUNNER_TEMP/requirements.txt"
+        uv pip install --no-sources -r "$RUNNER_TEMP/requirements.txt" -c "$RUNNER_TEMP/constraints.txt"
 
-    - name: Build (Windows)
-      if: matrix.os == 'windows-latest'
+    - name: Build
       run: |
-        # package the app
+        package_dir=$(python -c 'import image2image, os; print(os.path.dirname(image2image.__file__))')
+        python -m image2image self-test --record "$package_dir/_build_modules.json"
         pyinstaller --noconfirm --clean package/image2image.spec
-
-    - name: Build (Windows) - Package
-      if: matrix.os == 'windows-latest'
-      run: |
-        # rename file
-        python scripts/package_app_win_zip.py
-        # update filename
-        $filename = python -c "from pathlib import Path; print(list((Path.cwd() / 'dist').glob('image2image*.zip'))[0].name)"
-        echo "I2I_DMG_NAME=$filename" >> $Env:GITHUB_ENV
-
-    - name: Build (Linux)
-      if: matrix.os == 'ubuntu-latest'
-      run: |
-        # package the app
-        pyinstaller --noconfirm --clean package/image2image.spec
-
-    - name: Build (Linux) - Package
-      if: matrix.os == 'ubuntu-latest'
-      run: |
-        # tar.gz the app
-        tar czf dist/image2image.tar.gz dist/image2image
-        # rename file
-        python scripts/package_app_linux_rename.py
-        # update filename
-        filename=$(python -c 'from pathlib import Path; print(list((Path.cwd() / "dist").glob("image2image*.tar.gz"))[0].name)')
-        echo "I2I_DMG_NAME=$filename" >> $GITHUB_ENV
-
-    - name: Build (MacOS)
-      if: matrix.os == 'macos-latest'
-      run: |
-        # package the app
-        pyinstaller --noconfirm --clean package/image2image.spec
-    - name: Build (MacOS) - Check
-      if: matrix.os == 'macos-latest'
-      run: |
-        # list all files in the dist folder
-        echo "Listing files in dist folder:"
-        ls -lh dist
-        # check if the file exists
-        if [ -f dist/image2image.app ]; then
-            echo "I2I_FILE_AVAILABLE=1" >> $GITHUB_ENV
-        else
-            echo "I2I_FILE_AVAILABLE=0" >> $GITHUB_ENV
-        fi
 
     # instructions taken from:
     # https://docs.github.com/en/actions/deployment/deploying-xcode-applications/installing-an-apple-certificate-on-macos-runners-for-xcode-development#add-a-step-to-your-workflow
     # and
     # https://github.com/napari/packaging/blob/main/.github/workflows/make_bundle_conda.yml
-    - name: Build (MacOS) - Load & Sign
-      shell: bash -el {0}
-      # We only sign pushes to main, nightlies, RCs and final releases
-      if: matrix.os == 'macos-latest' && env.I2I_FILE_AVAILABLE && env.SIGNING_SECRETS_AVAILABLE
+    - name: Sign (macOS)
+      if: runner.os == 'macOS' && env.SIGNING_SECRETS_AVAILABLE == '1'
       run: |
         # create variables
         INSTALLER_CERTIFICATE_PATH="$RUNNER_TEMP/installer_developer_cert.p12"
@@ -194,15 +161,31 @@ jobs:
         security import $APPLICATION_CERTIFICATE_PATH -P ${{ secrets.APPLE_INSTALLER_CERTIFICATE_PASSWORD }} -A -t cert -f pkcs12 -k $KEYCHAIN_PATH
         security list-keychain -d user -s $KEYCHAIN_PATH
 
-        # export identity name
-        dev_id_installer_identity=$(security find-identity $KEYCHAIN_PATH | grep -m 1 -o '"Developer ID Installer.*"' | tr -d '"')
-        dev_id_app_identity=$(security find-identity $KEYCHAIN_PATH | grep -m 1 -o '"Developer ID Application.*"' | tr -d '"')
-
         # codesign the app
+        dev_id_app_identity=$(security find-identity $KEYCHAIN_PATH | grep -m 1 -o '"Developer ID Application.*"' | tr -d '"')
         codesign --verbose=4 --deep --force --options=runtime --entitlements ./package/macos-pyinstaller/entitlements.plist --timestamp --sign "${dev_id_app_identity}" ./dist/image2image.app
+        codesign --verify --deep --strict ./dist/image2image.app
 
-    - name: Build (MacOS) - Package
-      if: matrix.os == 'macos-latest'
+    # after signing, so a signature or entitlement that breaks loading fails here too
+    - name: Self-test
+      run: '"${{ matrix.executable }}" self-test'
+
+    - name: Package (Windows, Linux)
+      if: runner.os != 'macOS'
+      run: |
+        version=$(python -c 'import image2image; print(image2image.__version__)')
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          name="image2image-v${version}-win_amd64"
+          python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', 'dist/image2image')" "dist/$name"
+          echo "I2I_ARTIFACT=$name.zip" >> $GITHUB_ENV
+        else
+          name="image2image-v${version}-linux_x86_64.tar.gz"
+          tar -czf "dist/$name" -C dist image2image
+          echo "I2I_ARTIFACT=$name" >> $GITHUB_ENV
+        fi
+
+    - name: Package (macOS)
+      if: runner.os == 'macOS'
       env:
         # See https://keith.github.io/xcode-man-pages/notarytool.1.html for auth options
         APPLE_NOTARIZATION_USERNAME: ${{ secrets.APPLE_NOTARIZATION_USERNAME }}
@@ -212,15 +195,14 @@ jobs:
         APPLE_NOTARIZATION_TEAM_ID: ${{ secrets.APPLE_NOTARIZATION_TEAM_ID }}
       run: |
         set -euxo pipefail
-        
-        # create a disk image
+        version=$(python -c 'import image2image; print(image2image.__version__)')
+        name="image2image-v${version}-macosx_arm64.dmg"
+        dmg_path="dist/$name"
+        echo "I2I_ARTIFACT=$name" >> $GITHUB_ENV
+
+        # create the disk image from a folder holding only the app
         mkdir -p dist/dmg
-        
-        # Move app to dmg folder
         mv dist/image2image.app dist/dmg
-        
-        # Create the DMG
-        # Ensure you have 'create-dmg' installed. If not, install using 'brew install create-dmg'
         create-dmg \
           --volname "image2image" \
           --volicon "src/image2image/assets/icon.ico" \
@@ -230,26 +212,18 @@ jobs:
           --icon "image2image.app" 175 120 \
           --hide-extension "image2image.app" \
           --app-drop-link 425 120 \
-          "dist/image2image.dmg" \
+          "$dmg_path" \
           "dist/dmg/"
-        
-        # rename file
-        python scripts/package_app_macos_rename.py
-        
-        # update filename
-        I2I_APP_PATH=$(python -c 'from pathlib import Path; print(str(list((Path.cwd() / "dist" / "dmg").glob("image2image*.app"))[0]))')
-        echo "I2I_APP_PATH=$I2I_APP_PATH" >> $GITHUB_ENV
-        I2I_DMG_PATH=$(python -c 'from pathlib import Path; print(str(list((Path.cwd() / "dist").glob("image2image*.dmg"))[0]))')
-        echo "I2I_DMG_PATH=$I2I_DMG_PATH" >> $GITHUB_ENV
-        I2I_DMG_NAME=$(python -c 'from pathlib import Path; print(list((Path.cwd() / "dist").glob("image2image*.dmg"))[0].name)')
-        echo "I2I_DMG_NAME=$I2I_DMG_NAME" >> $GITHUB_ENV
-        
+
+        if [[ "${SIGNING_SECRETS_AVAILABLE:-}" != 1 ]]; then
+          echo "::warning::Signing secrets are not available; the DMG is not signed or notarized."
+          exit 0
+        fi
+
         # Submit for notarization to Apple servers
         json_output_file="$RUNNER_TEMP/image2image.notarization.json"
-        echo "I2I_JSON_OUTPUT_FILE=$json_output_file" >> $GITHUB_ENV
-
         set +e
-        xcrun notarytool submit "$I2I_DMG_PATH" \
+        xcrun notarytool submit "$dmg_path" \
           --apple-id "$APPLE_NOTARIZATION_USERNAME" \
           --password "$APPLE_NOTARIZATION_PASSWORD" \
           --team-id "$APPLE_NOTARIZATION_TEAM_ID" \
@@ -260,74 +234,35 @@ jobs:
           | tee "$json_output_file"
         notary_exit_code=$?
         set -e
-        if [[ $notary_exit_code != 0 ]]; then
+        # notarytool exits with 0 for a submission Apple rejected, so the status is checked as well
+        if [[ $notary_exit_code != 0 || $(jq -r '.status' "$json_output_file") != Accepted ]]; then
           submission_id=$(jq -r '.id' "$json_output_file")
           xcrun notarytool log "$submission_id" \
             --apple-id "$APPLE_NOTARIZATION_USERNAME" \
             --password "$APPLE_NOTARIZATION_PASSWORD" \
             --team-id "$APPLE_NOTARIZATION_TEAM_ID" \
             --verbose
-          exit $notary_exit_code
+          exit 1
         fi
 
-        # Staple
-        xcrun stapler staple --verbose "$I2I_DMG_PATH"
-
-        # Check notarization status
-        spctl --assess -vv --type install "$I2I_APP_PATH" 2>&1 | tee /dev/stderr | grep accepted
+        # Staple and check notarization status
+        xcrun stapler staple --verbose "$dmg_path"
+        spctl --assess -vv --type install "dist/dmg/image2image.app" 2>&1 | tee /dev/stderr | grep accepted
 
     - uses: actions/upload-artifact@v6
-      if: matrix.os == 'macos-latest' && failure()
-      name: Build (MaxOS) - Upload dmg
-      env:
-        I2I_DMG_PATH: ${{ env.I2I_DMG_PATH }}
+      name: Upload DMG of failed notarization
+      if: runner.os == 'macOS' && failure()
       with:
+        name: failed-notarization-dmg
         compression-level: 0  # no compression
-        path: |
-          dist/image2image*.dmg
-
-    - name: Check filename availability
-      shell: bash
-      run: |
-        if [ -n '${{ env.I2I_DMG_NAME }}' ]; then
-            echo "I2I_FILENAME_AVAILABLE=1" >> $GITHUB_ENV
-        fi
+        path: dist/image2image*.dmg
 
     - uses: actions/upload-artifact@v6
-      if: success() && env.I2I_FILENAME_AVAILABLE == '1'
       with:
+        name: ${{ env.I2I_ARTIFACT }}
         compression-level: 0  # no compression
-        name: '${{ env.I2I_DMG_NAME }}'
-        path: |
-          dist/image2image*.zip
-          dist/image2image*.dmg
-          dist/image2image*.tar.gz
-
-  # before we submit to PyPi, let's test that it gets built correctly and we can submit to TestPyPi
-  uvbox_build:
-    name: Build app with UV Box
-    needs: [check-manifest, test_uv]
-    if: success() && startsWith(github.ref, 'refs/tags/') && github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.13"
-          enable-cache: true
-
-      - name: Build the UV Box app
-        run: uvx uvbox pypi -o uvbox
-
-      - uses: actions/upload-artifact@v6
-        if: success()
-        with:
-          compression-level: 0  # no compression
-          path: |
-            uvbox/image2image*.zip
-            uvbox/image2image*.tar.gz
+        if-no-files-found: error
+        path: dist/${{ env.I2I_ARTIFACT }}
 
   # before we submit to PyPi, let's test that it gets built correctly and we can submit to TestPyPi
   deploy_test:
@@ -377,12 +312,11 @@ jobs:
           uvx twine check dist/*
           ls -lh dist
 
-#      - uses: actions/upload-artifact@v6
-#        if: success()
-#        with:
-#          compression-level: 0  # no compression
-#          path: |
-#            dist/*
+      - uses: actions/upload-artifact@v6
+        with:
+          name: python-packages
+          path: dist/*
+          if-no-files-found: error
 
       - name: Build and publish
         run: uv publish dist/*
@@ -398,18 +332,27 @@ jobs:
     needs: [pyinstaller_build, deploy]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
       - uses: actions/download-artifact@v7
         with:
           pattern: 'image2image-v*'
           path: pyinstaller
           merge-multiple: true
 
-#      - uses: actions/download-artifact@v7
-#        with:
-#          name: Packages
-#          path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: python-packages
+          path: dist
+
+      # a PEP 440 pre-release or dev tag, e.g. v0.3.0rc1, v0.3.0a2, v0.3.0b1 or v0.3.0.dev1
+      - name: Check for pre-release
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc|\.dev)[0-9]+$ ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create Release
         uses: "softprops/action-gh-release@v2"
@@ -417,11 +360,9 @@ jobs:
         with:
           generate_release_notes: true
           tag_name: ${{ github.ref_name }}
-          # name: ${{ env.tag }}
-          body: ${{ steps.release_notes.outputs.contents }}
           draft: false
-          prerelease: ${{ contains(env.tag, 'rc') || contains(env.tag, 'a') || contains(env.tag, 'b')}}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
           files: |
             dist/*
-            uvbox/*
             pyinstaller/*
