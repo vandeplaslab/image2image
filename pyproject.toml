@@ -62,8 +62,8 @@ dependencies = [
     "qtextra[sentry,console]>=0.4.1",
     "qtextraplot[1d,2d,mpl]>=0.4.0",
     "napari==0.10.0",
-    "image2image-io>=0.4.1",
-    "image2image-reg>=0.3.3",
+    "image2image-io>=0.5.0",
+    "image2image-reg>=0.3.4",
 ]
 [tool.uv.sources]
 image2image-io = { path = "../image2image-io", editable = true }
