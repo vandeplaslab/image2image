@@ -1,14 +1,27 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Generator: Adobe Illustrator 27.6.1, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->
-<svg version="1.1" id="Layer_1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" x="0px" y="0px"
-	 viewBox="0 0 800 800" style="enable-background:new 0 0 800 800;" xml:space="preserve">
-<style type="text/css">
-	.st0{fill:#FF5559;}
-	.st1{fill:none;stroke:#FFFFFF;stroke-width:66.667;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:133.3333;}
-</style>
-<path class="st0" d="M21,400C21,87.9,87.9,21,400,21s379,66.9,379,379s-67,379-379,379S21,712,21,400z"/>
-<g>
-	<path class="st1" d="M209.4,541.3l127.9-127.9l0,0c7.4-7.4,7.4-19.4,0-26.7l0,0l-127.9-128"/>
-	<path class="st1" d="M457.2,541.3l127.9-127.9l0,0c7.4-7.4,7.4-19.4,0-26.7l0,0l-127.9-128"/>
-</g>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>image2image - Coral</title>
+  <defs>
+    <linearGradient id="coral" x1="0" y1="0" x2="0.65" y2="1">
+      <stop stop-color="#ff8c71"/>
+      <stop offset=".46" stop-color="#fa565d"/>
+      <stop offset="1" stop-color="#d92e4f"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#ffc6ad" stop-opacity=".75"/>
+      <stop offset=".35" stop-color="#ffa597" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#ab1b42" stop-opacity=".55"/>
+    </linearGradient>
+    <linearGradient id="mark" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffebe0"/>
+    </linearGradient>
+    <path id="chevrons" d="m337 375 135 137-135 137m209-274 135 137-135 137"/>
+  </defs>
+  <path fill="url(#coral)" stroke="url(#edge)" stroke-width="4"
+        d="M384 106h256c116 0 180 0 229 49s49 113 49 229v256c0 116 0 180-49 229s-113 49-229 49H384c-116 0-180 0-229-49s-49-113-49-229V384c0-116 0-180 49-229s113-49 229-49Z"/>
+  <g fill="none" stroke-width="73" stroke-linecap="round" stroke-linejoin="round">
+    <use xlink:href="#chevrons" transform="translate(0 9)" stroke="#a11c41" opacity=".22"/>
+    <use xlink:href="#chevrons" stroke="url(#mark)"/>
+  </g>
 </svg>
