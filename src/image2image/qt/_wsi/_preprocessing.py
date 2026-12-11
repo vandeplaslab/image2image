@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import typing as ty
 from copy import deepcopy
 from functools import partial
@@ -26,8 +27,8 @@ def get_methods_for_modality(modality: Modality) -> list[str]:
     """Select options that are appropriate for the modality."""
 
     def _maybe_pop(option: str) -> None:
-        if option not in options:
-            options.pop(options.index(option))
+        if option in options:
+            options.remove(option)
 
     options = [
         "NoProcessing",
@@ -236,6 +237,9 @@ class PreprocessingDialog(QtFramelessTool):
                 "HEPreprocessing": "HEPreprocessing (no preview)",
                 "MaxIntensityProjection": "MaxIntensityProjection (no preview)",
             }.get(self.preprocessing.method, self.preprocessing.method)
+            # keep a saved method visible even if it's not offered for this modality, so that it's not overwritten
+            if self.method.findText(method) == -1:
+                self.method.addItem(method)
             self.method.setCurrentText(method)
             image_type = {"BF": 0, "FL": 1}[self.preprocessing.image_type.value]
             self.type_choice_toggle.value = ["Brightfield", "Fluorescence"][image_type]
@@ -246,7 +250,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.equalize_check.setChecked(self.preprocessing.equalize_histogram)
             self.invert_check.setChecked(self.preprocessing.invert_intensity)
             # spatial
-            flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 1}.get(self.preprocessing.flip, 0)
+            flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 2}.get(self.preprocessing.flip, 0)
             self.flip_choices_toggle.value = ["None", "Horizontal", "Vertical"][flip]
             self.translate_x.setValue(self.preprocessing.translate_x)
             self.translate_y.setValue(self.preprocessing.translate_y)
@@ -258,7 +262,8 @@ class PreprocessingDialog(QtFramelessTool):
     def set_selected_channels(self) -> None:
         """Set selected channels."""
         channel_names = self.modality.channel_names
-        channel_ids = self.preprocessing.channel_indices
+        # no channel indices means that all channels are used, so reflect that in the table
+        channel_ids = self.preprocessing.channel_indices or list(range(len(channel_names)))
 
         data = []
         for i, name in enumerate(channel_names):
@@ -266,11 +271,11 @@ class PreprocessingDialog(QtFramelessTool):
         self.channel_table.reset_data()
         self.channel_table.add_data(data)
 
-    def get_selected_channels(self) -> tuple[list[str], list[int]]:
-        """Get selected channels."""
+    def get_selected_channels(self) -> tuple[list[int], list[str]]:
+        """Get selected channel indices and all channel names (in the reader's order)."""
         checked = self.channel_table.get_all_checked()
-        channel_names = self.channel_table.get_col_data(self.TABLE_CONFIG.channel_name)
-        return [self.channel_table.get_value(self.TABLE_CONFIG.channel_index, i) for i in checked], channel_names
+        channel_ids = sorted(self.channel_table.get_value(self.TABLE_CONFIG.channel_index, i) for i in checked)
+        return channel_ids, list(self.modality.channel_names)
 
     def on_update_model(self, _: ty.Any = None) -> None:
         """Update model."""
@@ -285,12 +290,10 @@ class PreprocessingDialog(QtFramelessTool):
         self.preprocessing.method = method
         self.preprocessing.image_type = {"brightfield": "BF", "fluorescence": "FL"}[image_type]
         self.preprocessing.background_subtract = background_subtract
-        self.preprocessing.max_intensity_projection = True
         self.preprocessing.contrast_enhance = self.contrast_check.isChecked()
         self.preprocessing.equalize_histogram = self.equalize_check.isChecked()
         self.preprocessing.invert_intensity = self.invert_check.isChecked()
         self.preprocessing.channel_indices, self.preprocessing.channel_names = self.get_selected_channels()
-        self.preprocessing.as_uint8 = True
         self.evt_update.emit(self.preprocessing)
         self.on_preview_preprocessing()
 
@@ -319,7 +322,8 @@ class PreprocessingDialog(QtFramelessTool):
         self.preprocessing = handle_default(text, self.preprocessing, valis=self.valis)
         self.set_from_model()
         self.evt_update.emit(self.preprocessing)
-        self.evt_preview_transform_preprocessing.emit(self.modality, self.preprocessing)
+        if self.preview_check.isChecked():
+            self.evt_preview_transform_preprocessing.emit(self.modality, self.preprocessing)
         self.on_preview_preprocessing()
 
     def on_accept(self) -> None:
@@ -349,8 +353,8 @@ class PreprocessingDialog(QtFramelessTool):
         return None
 
     def on_rotate(self, value: int, **_kwargs: ty.Any) -> None:
-        """Increment rotation by specified value."""
-        self.rotate_spin.setValue(self.rotate_spin.value() + value)
+        """Increment rotation by specified value, wrapping around at +/-360 degrees (same as the model)."""
+        self.rotate_spin.setValue(math.fmod(self.rotate_spin.value() + value, 360))
 
     def on_translate_x(self, value: int) -> None:
         """Increment translation(x) by specified value."""
@@ -603,8 +607,6 @@ class PreprocessingDialog(QtFramelessTool):
             suffix="µm",
             tooltip="Translate Y",
             func=self.on_update_transform_model,
-            size_preset="normal",
-            standout=True,
         )
         self.translate_up = hp.make_qta_btn(
             self,
@@ -627,7 +629,7 @@ class PreprocessingDialog(QtFramelessTool):
         self.rotate_bck = hp.make_qta_btn(
             self,
             "rotate_left",
-            tooltip="Rotate (counter-clockwise) -90 degrees.\nRight-click will rotate -15 degrees.",
+            tooltip="Subtract 15 degrees from the counter-clockwise rotation.\nRight-click will subtract 90 degrees.",
             func=partial(self.on_rotate, value=-15),
             func_menu=lambda _: self.on_rotate(value=-90),
             size_preset="normal",
@@ -636,7 +638,7 @@ class PreprocessingDialog(QtFramelessTool):
         self.rotate_fwd = hp.make_qta_btn(
             self,
             "rotate_right",
-            tooltip="Rotate (clockwise) 90 degrees.\nRight-click will rotate 15 degrees.",
+            tooltip="Add 15 degrees to the counter-clockwise rotation.\nRight-click will add 90 degrees.",
             func=partial(self.on_rotate, value=15),
             func_menu=lambda _: self.on_rotate(value=90),
             size_preset="normal",
@@ -668,7 +670,10 @@ class PreprocessingDialog(QtFramelessTool):
         self.apply_btn = hp.make_btn(self, "Apply", func=self.on_accept)
         self.cancel_btn = hp.make_btn(self, "Cancel", func=self.on_close)
 
-        _, title_layout = self._make_close_handle("Preprocessing")
+        close_btn, title_layout = self._make_close_handle("Preprocessing")
+        # route the title-bar close button through `on_close` so that changes are confirmed and reverted
+        close_btn.clicked.disconnect()
+        close_btn.clicked.connect(self.on_close)
         color_icon = hp.make_swatch(self, self.color, tooltip="Color of the modality (for reference only).")
         color_icon.setEnabled(False)
         title_layout.insertWidget(0, color_icon)

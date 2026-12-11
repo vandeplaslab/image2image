@@ -6,7 +6,6 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from loguru import logger
 from qtextra.config import THEMES
 from qtextra.queue.popup import QUEUE, QueuePopup
@@ -68,7 +67,6 @@ class ImageRunnerWindow(Window):
         self.task_to_project: dict[str, Path] = {}
         self._dialogs: list[QWidget] = []
         self.queue_popup: QueuePopup | None = None
-        _q.N_PARALLEL = self.CONFIG.n_parallel
         QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(
             parent,
@@ -216,6 +214,12 @@ class ImageRunnerWindow(Window):
             self.on_open_elastix(*args)
         else:
             self.on_open_valis(*args)
+
+    def on_validate_project(self, path: Path) -> None:
+        """Open completed Elastix transforms in the independent validation app."""
+        project = self.projects.get(path)
+        if project is not None and project.kind == "elastix":
+            self.on_open_validate("--project_dir", str(project.project_dir))
 
     def on_set_project_review(self, path: Path, state: ReviewState) -> None:
         """Persist and display a project review state."""
@@ -470,8 +474,7 @@ class ImageRunnerWindow(Window):
         self.CONFIG.rename = self.rename_check.isChecked()
         self.CONFIG.as_uint8 = self.as_uint8_check.isChecked()
         self.CONFIG.clip = self.clip_combo.currentText()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
-        QUEUE.n_parallel = self.CONFIG.n_parallel
+        QUEUE.set_max_parallel(self.CONFIG.n_parallel)
         self.on_set_write_warning()
 
     def on_toggle_write(self) -> None:
@@ -507,6 +510,7 @@ class ImageRunnerWindow(Window):
         card.evt_images.connect(lambda path: self.on_show_project_images(Path(path)))
         card.evt_network.connect(lambda path: self.on_show_project_network(Path(path)))
         card.evt_viewer.connect(lambda path: self.on_open_project_in_viewer(Path(path)))
+        card.evt_validate.connect(lambda path: self.on_validate_project(Path(path)))
         card.evt_review.connect(lambda path, state: self.on_set_project_review(Path(path), state))
         card.evt_edit.connect(lambda path: self.on_open_project_for_edits(Path(path)))
         card.evt_remove.connect(lambda path: self.on_remove_project(Path(path)))

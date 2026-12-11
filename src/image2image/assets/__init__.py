@@ -25,6 +25,7 @@ update_icon_mapping(
         "preprocess": "fa5s.paint-brush",
         "common": "mdi.form-select",
         "extract": "fa6s.download",
+        "spectrum": "mdi.chart-bell-curve",
         # wsireg
         "mask": "mdi6.drama-masks",
         "process": "msc.wand",
@@ -49,6 +50,8 @@ update_icon_mapping(
         "remove_image": "mdi6.close-circle-outline",
         "env": "fa5s.bookmark",
         "iterate": "mdi.view-carousel-outline",
+        "overlap": "mdi.checkbox-multiple-blank-circle",
+        "combine": "mdi.vector-combine",
         # register app
         "fixed": "fa5s.anchor",
         "moving": "ri.drag-move-2-line",
@@ -60,10 +63,15 @@ update_icon_mapping(
         "sync": "fa5s.sync-alt",
         "crop": "fa5s.crop-alt",
         "fusion": "mdi6.content-save-check-outline",
+        "annotate": "msc.git-pull-request-label",
         "merge": "msc.merge",
         "valis": "fa5b.vimeo-square",
+        "stain": "mdi.brightness-4",
+        "illumination": "fa5s.lightbulb",
+        "serial": "ph.cube",
+        "measure": "mdi6.map-marker-distance",
+        "builder": "mdi.account-hard-hat",
         "launch": "mdi.rocket-launch",
-        "overlap": "mdi.checkbox-multiple-blank-circle",
     }
 )
 

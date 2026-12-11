@@ -16,7 +16,7 @@ from qtextra.dialogs.qt_logger import QtLoggerDialog
 from qtextra.mixins import IndicatorMixin
 from qtextra.widgets.qt_button_icon import QtThemeButton
 from qtextraplot._napari.mixins import ImageViewMixin
-from qtpy.QtCore import QProcess, Qt, Signal  # type: ignore[attr-defined]
+from qtpy.QtCore import QEvent, QProcess, Qt, QTimer, Signal  # type: ignore[attr-defined]
 from qtpy.QtGui import QKeyEvent
 from qtpy.QtWidgets import QMainWindow, QMenu, QProgressBar, QStatusBar, QWidget
 
@@ -129,7 +129,7 @@ class BasePluginMixin(ImageViewMixin):
         wrapper = model.wrapper
         if not wrapper:
             for layer in view_wrapper.layers:
-                if isinstance(layer, (Image, Shapes)):
+                if isinstance(layer, Image | Shapes):
                     if channel_names and layer.name not in channel_names:
                         continue
                     layer.visible = state
@@ -163,8 +163,8 @@ class BasePluginMixin(ImageViewMixin):
         image_layer, shape_layer, points_layer = [], [], []
 
         need_reset = len(view_wrapper.layers) == 0
-        zoom = view_wrapper.viewer.camera.zoom
-        center = view_wrapper.viewer.camera.center
+        zoom = view_wrapper.viewer.scene.camera.zoom
+        center = view_wrapper.viewer.scene.camera.center
         image_index = 0
         for _index, (name, array, reader) in enumerate(wrapper.channel_image_for_channel_names_iter(channel_list)):
             if name not in channel_list:
@@ -239,9 +239,9 @@ class BasePluginMixin(ImageViewMixin):
             view_wrapper.viewer.reset_view()
         else:
             if zoom:
-                view_wrapper.viewer.camera.zoom = zoom
+                view_wrapper.viewer.scene.camera.zoom = zoom
             if center:
-                view_wrapper.viewer.camera.center = center
+                view_wrapper.viewer.scene.camera.center = center
         return image_layer, shape_layer, points_layer
 
     @staticmethod
@@ -362,7 +362,7 @@ class BasePluginMixin(ImageViewMixin):
             exclude_names = []
         try:
             channel_names = model.channel_names()
-            layer_names = [layer.name for layer in view_wrapper.layers if isinstance(layer, (Image, Shapes, Points))]
+            layer_names = [layer.name for layer in view_wrapper.layers if isinstance(layer, Image | Shapes | Points)]
             for name in layer_names:
                 if (
                     name not in exclude_names
@@ -461,6 +461,8 @@ class BasePluginMixin(ImageViewMixin):
         hp.make_menu_item(self, "Open Elastix App", menu=menu_apps, func=self.on_open_elastix, icon="elastix")
         hp.make_menu_item(self, "Open Valis App", menu=menu_apps, func=self.on_open_valis, icon="valis")
         hp.make_menu_item(self, "Open Elastix/Valis Runner", menu=menu_apps, func=self.on_open_runner, icon="queue")
+        hp.make_menu_item(self, "Open Validate App", menu=menu_apps, func=self.on_open_validate, icon="measure")
+        hp.make_menu_item(self, "Open Annotation Editor", menu=menu_apps, func=self.on_open_annotate, icon="annotate")
         menu_apps.addSection("Utilities")
         hp.make_menu_item(self, "Open Crop App", menu=menu_apps, func=self.on_open_crop, icon="crop")
         hp.make_menu_item(
@@ -471,6 +473,11 @@ class BasePluginMixin(ImageViewMixin):
             # disabled=STATE.allow_convert,
             icon="convert",
         )
+        hp.make_menu_item(self, "Open Volume Builder", menu=menu_apps, func=self.on_open_volume, icon="builder")
+        hp.make_menu_item(
+            self, "Open Illumination Correction", menu=menu_apps, func=self.on_open_illumination, icon="illumination"
+        )
+        hp.make_menu_item(self, "Open Stain Separation", menu=menu_apps, func=self.on_open_stains, icon="stain")
         hp.make_menu_item(self, "Open Merge App", menu=menu_apps, func=self.on_open_merge, icon="merge")
         hp.make_menu_item(self, "Open Fusion App", menu=menu_apps, func=self.on_open_fusion, icon="fusion")
         menu_apps.addSeparator()
@@ -542,6 +549,102 @@ class BasePluginMixin(ImageViewMixin):
         )
         return menu_help
 
+    @staticmethod
+    def on_open_launcher(*args: str) -> None:
+        """Open launcher application."""
+        create_new_window("", *args)
+
+    @staticmethod
+    def on_open_convert(*args: str) -> None:
+        """Open convert application."""
+        if not STATE.allow_convert:
+            hp.warn_pretty(
+                None,
+                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
+                "App not available on this platform.",
+            )
+            return
+        create_new_window("convert", *args)
+
+    @staticmethod
+    def on_open_volume(*args: str) -> None:
+        """Open the OME-Zarr Volume Builder application."""
+        create_new_window("volume", *args)
+
+    @staticmethod
+    def on_open_illumination(*args: str) -> None:
+        """Open the illumination and background correction application."""
+        create_new_window("illumination", *args)
+
+    @staticmethod
+    def on_open_stains(*args: str) -> None:
+        """Open stain separation and reference normalization."""
+        create_new_window("stains", *args)
+
+    @staticmethod
+    def on_open_fusion(*args: str) -> None:
+        """Open fusion application."""
+        create_new_window("fusion", *args)
+
+    @staticmethod
+    def on_open_merge(*args: str) -> None:
+        """Open merge application."""
+        create_new_window("merge", *args)
+
+    @staticmethod
+    def on_open_register(*args: str) -> None:
+        """Open register application."""
+        create_new_window("register", *args)
+
+    @staticmethod
+    def on_open_viewer(*args: str) -> None:
+        """Open viewer application."""
+        create_new_window("viewer", *args)
+
+    @staticmethod
+    def on_open_crop(*args: str) -> None:
+        """Open crop application."""
+        create_new_window("crop", *args)
+
+    @staticmethod
+    def on_open_elastix(*args: str) -> None:
+        """Open elastix application."""
+        create_new_window("elastix", *args)
+
+    @staticmethod
+    def on_open_valis(*args: str) -> None:
+        """Open valis application."""
+        if not STATE.allow_valis:
+            logger.error("Valis and/or pyvips is not installed on this machine.")
+        #     hp.warn_pretty(
+        #     None,
+        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
+        #     "App not available on this platform.",
+        # )
+        # return
+
+        create_new_window("valis", *args)
+
+    @staticmethod
+    def on_open_serial(*args: str) -> None:
+        """Open the serial-section preparation and reconstruction workflow."""
+        create_new_window("serial", *args)
+
+    @staticmethod
+    def on_open_validate(*args: str) -> None:
+        """Open independent registration validation and deformation analysis."""
+        create_new_window("validate", *args)
+
+    @staticmethod
+    def on_open_annotate(*args: str) -> None:
+        """Open the Annotation and Label Editor."""
+        create_new_window("annotate", *args)
+
+    @staticmethod
+    def on_open_runner(*args: str) -> None:
+        """Open Elastix/Valis runner application."""
+        create_new_window("runner", *args)
+
 
 class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePluginMixin):
     """Base class window for all apps."""
@@ -584,6 +687,17 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         self.logger_dlg = QtLoggerDialog(self, USER_LOG_DIR)
         self.temporary_layers: dict[str, Layer] = {}
         self._setup_config()
+
+    def event(self, event: QEvent) -> bool:
+        """Release the logger sink once the window has actually closed.
+
+        The logger dialog registers a global loguru sink that references this window, so without removing it every
+        closed window (and its napari viewers) stays alive and keeps receiving log records.
+        """
+        result = super().event(event)
+        if event.type() == QEvent.Type.Close and event.isAccepted() and hasattr(self, "logger_dlg"):
+            self.logger_dlg.close()
+        return result
 
     @staticmethod
     def _setup_config() -> None:
@@ -742,7 +856,7 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """Activate scalebar."""
         if self.view is None:
             raise ValueError("View is not initialized.")
-        self.view.viewer.scale_bar.visible = not self.view.viewer.scale_bar.visible
+        self.view.viewer.canvas.overlays.scale_bar.visible = not self.view.viewer.canvas.overlays.scale_bar.visible
 
     def on_show_scalebar(self) -> None:
         """Show scale bar controls for the viewer."""
@@ -785,7 +899,12 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """
         if self.allow_drop:
             hp.update_property(self.centralWidget(), "drag", True)
-            hp.call_later(self, lambda: hp.update_property(self.centralWidget(), "drag", False), 2000)
+            # child timer dies with the window, so the reset never runs on a deleted object
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: hp.update_property(self.centralWidget(), "drag", False))
+            timer.timeout.connect(timer.deleteLater)
+            timer.start(2000)
             if event.mimeData().hasUrls():
                 event.accept()
             else:
@@ -823,72 +942,6 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
     def on_save_config(self) -> None:
         """Save configuration file."""
         self.CONFIG.save()
-
-    @staticmethod
-    def on_open_launcher(*args: str) -> None:
-        """Open launcher application."""
-        create_new_window("", *args)
-
-    @staticmethod
-    def on_open_convert(*args: str) -> None:
-        """Open convert application."""
-        if not STATE.allow_convert:
-            hp.warn_pretty(
-                None,
-                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
-                "App not available on this platform.",
-            )
-            return
-        create_new_window("convert", *args)
-
-    @staticmethod
-    def on_open_fusion(*args: str) -> None:
-        """Open fusion application."""
-        create_new_window("fusion", *args)
-
-    @staticmethod
-    def on_open_merge(*args: str) -> None:
-        """Open merge application."""
-        create_new_window("merge", *args)
-
-    @staticmethod
-    def on_open_register(*args: str) -> None:
-        """Open register application."""
-        create_new_window("register", *args)
-
-    @staticmethod
-    def on_open_viewer(*args: str) -> None:
-        """Open viewer application."""
-        create_new_window("viewer", *args)
-
-    @staticmethod
-    def on_open_crop(*args: str) -> None:
-        """Open crop application."""
-        create_new_window("crop", *args)
-
-    @staticmethod
-    def on_open_elastix(*args: str) -> None:
-        """Open elastix application."""
-        create_new_window("elastix", *args)
-
-    @staticmethod
-    def on_open_valis(*args: str) -> None:
-        """Open valis application."""
-        if not STATE.allow_valis:
-            logger.error("Valis and/or pyvips is not installed on this machine.")
-        #     hp.warn_pretty(
-        #     None,
-        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
-        #     "App not available on this platform.",
-        # )
-        # return
-
-        create_new_window("valis", *args)
-
-    @staticmethod
-    def on_open_runner(*args: str) -> None:
-        """Open Elastix/Valis runner application."""
-        create_new_window("runner", *args)
 
 
 def create_new_window(plugin: str, *extra_args: ty.Any) -> None:

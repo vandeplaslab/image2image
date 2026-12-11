@@ -6,9 +6,7 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from koyo.secret import hash_parameters
-from koyo.timer import MeasureTimer
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.config import THEMES
@@ -24,10 +22,12 @@ from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
 from image2image.qt._wsi._paths import RegistrationMap
-from image2image.utils.utilities import MICROMETER_UNITS, get_i2reg_path, pad_str
+from image2image.utils.utilities import get_i2reg_path, pad_str
 from image2image.utils.valis import guess_preprocessing
 
 if ty.TYPE_CHECKING:
+    import numpy as np
+    from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.elastix import ElastixReg
 
@@ -53,9 +53,12 @@ def make_registration_task(
         project_dir=project.project_dir,
         write_transformed=write_transformed,
         write_not_registered=write_not_registered,
+        write_attached=write_attached,
         write_merged=write_merged,
+        write_native=write_native,
         as_uint8=as_uint8,
         rename=rename,
+        clip=clip,
     )
 
     commands = []
@@ -138,7 +141,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_elastix_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 
@@ -164,6 +167,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         remove_merged: bool = False,
         as_uint8: bool = False,
         rename: bool = False,
+        clip: str = "remove",
         cli_command_func: ty.Callable | None = None,
         **_kwargs: ty.Any,
     ) -> Task:
@@ -178,6 +182,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             remove_merged=remove_merged,
             as_uint8=as_uint8,
             rename=rename,
+            clip=clip,
             cli_command_func=cli_command_func,
         )
 
@@ -201,15 +206,23 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         connect(self.modality_list.evt_hide_others, self.on_hide_modalities, state=state)
         connect(self.modality_list.evt_preview_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_set_preprocessing, self.on_update_preprocessing_of_modality, state=state)
-        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview_transform, state=state)
+        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_preprocessing_close, self.on_preview_close, state=state)
         connect(self.registration_map.evt_message, self.show_status_message)
         connect(self.registration_map.evt_valid, self.on_validate_registrations)
 
         connect(QUEUE.evt_errored, self.on_registration_finished, state=state)
         connect(QUEUE.evt_finished, self.on_registration_finished, state=state)
-        connect(QUEUE.evt_started, lambda _: self.spinner.show(), state=state)
+        connect(QUEUE.evt_started, self._on_queue_started, state=state)
         connect(QUEUE.evt_empty, self.spinner.hide, state=state)
+
+    def _on_queue_started(self, _task: ty.Any = None) -> None:
+        """Show the spinner when a queued task starts.
+
+        A bound method (rather than a lambda) lets Qt drop the connection to the global queue when the window is
+        destroyed, so later tasks never touch a deleted spinner.
+        """
+        self.spinner.show()
 
     def on_update_modality_name(self, old_name: str, modality: Modality) -> None:
         """Update modality."""
@@ -220,149 +233,19 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         self.registration_map.populate_images()
         logger.trace(f"Updated modality name: {old_name} -> {modality.name}")
 
-    def on_preview(self, modality: Modality, preprocessing: Preprocessing | None = None) -> None:
-        """Preview image."""
+    @staticmethod
+    def _read_and_preprocess(
+        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview
 
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview in {timer()} at {pyramid} pyramid level ({image.shape})"
-            )
-
-    def on_preview_transform(self, modality: Modality, preprocessing: Preprocessing) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    mmetadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview transform in {timer()} with {pyramid} pyramid level"
-            )
-
-    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        preprocessing_hash = self._get_preprocessing_hash(modality)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-        preview = self.use_preview_check.isChecked()
-        layer = self.view.get_layer(modality.name)
-
-        # ensure that the controls are shown
-        if widget := self.modality_list.get_widget_for_modality(modality):
-            widget.visible_btn.set_state(state, trigger=False)
-
-        # no need to re-process if the layer is already there
-        if layer and layer.metadata.get("preview_hash") == preprocessing_hash and not overwrite:
-            layer.visible = state
-            logger.trace(f"Already processed image {modality.name} with {pyramid} pyramid level ({preprocessing_hash})")
-            return
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                _channel_axis, _ = reader.get_channel_axis_and_n_channels()
-                reader.resolution = modality.pixel_size
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-
-                if preview:
-                    image, resolution = preprocess_preview(
-                        image, reader.is_rgb, scale[0], modality.preprocessing, resize=False
-                    )
-                    scale = (resolution, resolution)
-                else:
-                    image = reader.get_channel(0, pyramid)
-
-                widget = self.modality_list.get_widget_for_modality(modality)
-                kws, overwrite = (
-                    ({"rgb": True}, True)
-                    if (reader.is_rgb and not preview)
-                    else (
-                        {"colormap": "gray" if widget is None else widget.colormap},
-                        overwrite if not reader.is_rgb else True,
-                    )
-                )
-                if overwrite and layer:
-                    self.view.remove_layer(modality.name)
-                if not state:
-                    if layer:
-                        layer.visible = state
-                else:
-                    self.view.add_image(
-                        image,
-                        name=modality.name,
-                        scale=scale,
-                        units=MICROMETER_UNITS,
-                        blending="additive",
-                        metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                        visible=state,
-                        **kws,
-                    )
-                logger.trace(f"Processed image {modality.name} in {timer()} with {pyramid} pyramid level")
+        if pyramid == -1:
+            image, scale = reader.get_thumbnail()
+        else:
+            image, scale = reader.pyramid[pyramid], reader.scale_for_pyramid(pyramid)
+        image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
+        return image, (resolution, resolution)
 
     def on_populate_list(self) -> None:
         """Populate list."""
@@ -374,15 +257,26 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                     preprocessing = guess_preprocessing(reader)
                     preprocessing.channel_names = reader.channel_names
                     preprocessing.channel_indices = list(range(len(reader.channel_names)))
-                    self.registration_model.add_modality(
-                        name=reader.clean_name,
-                        path=reader.path,
-                        pixel_size=reader.resolution,
-                        channel_names=reader.channel_names,
-                        preprocessing=preprocessing,
-                        reader_kws=reader.reader_kws,
-                        on_error="ignore",
-                    )
+                    # images from different directories can share the same name, so make it unique
+                    name, index = reader.clean_name, 1
+                    while name in self.registration_model.modalities:
+                        name = f"{reader.clean_name}-{index}"
+                        index += 1
+                    try:
+                        self.registration_model.add_modality(
+                            name=name,
+                            path=reader.path,
+                            pixel_size=reader.resolution,
+                            channel_names=reader.channel_names,
+                            preprocessing=preprocessing,
+                            reader_kws=reader.reader_kws,
+                            on_error="ignore",
+                        )
+                    except ValueError as exc:
+                        logger.warning(f"Could not add '{reader.path}' to the project: {exc}")
+                        hp.toast(
+                            self, "Error", f"Could not add <b>{name}</b>: {exc}", icon="error", position="top_left"
+                        )
         # Populate table
         self.modality_list.populate()
         self.registration_map.populate()
@@ -396,6 +290,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                 if reader and self.registration_model.has_modality(path=reader.path):
                     modality = self.registration_model.remove_modality(path=reader.path)
                     if modality:
+                        self._cancel_image_job(modality)
                         self.view.remove_layer(modality.name)
                         self.view.remove_layer(f"{modality.name} (preview)")
         # Populate table
@@ -417,6 +312,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self._mask_dlg:
             self.view.remove_layer(self._mask_dlg.MASK_NAME)
             self._mask_dlg = None
+            self.on_hide_not_previewed_modalities()
             logger.trace("Removed mask dialog.")
 
     def on_open_crop_dialog(self) -> None:
@@ -434,7 +330,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self._crop_dlg:
             self.view.remove_layer(self._crop_dlg.MASK_NAME)
             self._crop_dlg = None
-            logger.trace("Removed mask dialog.")
+            self.on_hide_not_previewed_modalities()
+            logger.trace("Removed crop dialog.")
 
     def on_open_merge_dialog(self) -> None:
         """Open merge dialog."""
@@ -529,10 +426,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                     ElastixReg.update_paths(project_path, project_path.parent)
                     project = ElastixReg.from_path(project_path, quick=True)
                 if project:
+                    # close open images while the old model is still active, so they are not removed from (or
+                    # mixed into) the newly loaded project
+                    if not self._close_images_before_loading_project():
+                        return
                     self._registration_model = project
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
-                    self._image_widget.on_close_dataset()
                     modalities = project.get_image_modalities(with_attachment=False)
                     paths = [project.get_modality(modality).path for modality in modalities]
                     if paths:
@@ -566,6 +466,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self.registration_model and (
             force or hp.confirm(self, "Are you sure you want to close the project?", "Close project?")
         ):
+            self._cancel_all_image_jobs()
             self.name_label.setText("")
             self._image_widget.on_close_dataset(force=True)
             self._registration_model = None
@@ -730,7 +631,7 @@ class ImageElastixWindow(ImageWsiWindow):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_elastix_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 

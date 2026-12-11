@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import os
 import typing as ty
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import qtextra.helpers as hp
 import qtpy.QtWidgets as Qw
 from image2image_io.config import CONFIG as READER_CONFIG
+from koyo.timer import MeasureTimer
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.config import THEMES
 from qtextra.queue.popup import QUEUE, QueuePopup
 from qtextra.queue.task import Task
-from qtpy.QtCore import QRegularExpression, Qt, Signal
+from qtpy.QtCore import QRegularExpression, Qt, QThreadPool, Signal
 from qtpy.QtGui import QKeyEvent, QRegularExpressionValidator
 from superqt import ensure_main_thread
-from superqt.utils import qdebounced
+from superqt.utils import GeneratorWorker, create_worker, qdebounced
 
 import image2image.constants as C
 import image2image.qt.helpers as ih
@@ -27,9 +29,13 @@ from image2image.enums import LEVEL_TO_PYRAMID, PYRAMID_TO_LEVEL
 from image2image.models.data import DataModel
 from image2image.qt._dialog_base import BasePluginMixin
 from image2image.qt._dialog_mixins import SingleViewerMixin, SingleViewerPluginMixin
+from image2image.utils.utilities import MICROMETER_UNITS
 from image2image.utils.valis import hash_preprocessing
 
 if ty.TYPE_CHECKING:
+    from collections.abc import Generator
+
+    from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows import ElastixReg, ValisReg
     from qtextra.widgets.qt_collapsible import QtCheckCollapsible
@@ -38,6 +44,10 @@ if ty.TYPE_CHECKING:
     from image2image.config import ElastixConfig
     from image2image.qt._wsi._list import QtModalityItem, QtModalityList
     from image2image.qt._wsi._mask import CropDialog, MaskDialog
+
+
+class ImageProcessingError(Exception):
+    """Error raised while reading or preprocessing an image in the background."""
 
 
 class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin):
@@ -69,6 +79,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
 
     _mask_dlg: MaskDialog | None = None
     _crop_dlg: CropDialog | None = None
+    # visibility of each modality before 'Hide others' kicked in, so it can be restored afterwards
+    _visibility_before_hide: dict[str, bool] | None = None
 
     evt_dropped = Signal("QEvent")
 
@@ -81,6 +93,12 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._setup_config()
+        # images are read and preprocessed one at a time, off the GUI thread
+        self._image_pool = QThreadPool(self)
+        self._image_pool.setMaxThreadCount(1)
+        # the most recent job of each modality (by identity, so that renaming doesn't matter) and every running job
+        self._image_jobs: dict[int, GeneratorWorker] = {}
+        self._running_image_jobs: set[GeneratorWorker] = set()
         self.temporary_layers = {}
         self._setup_ui()
         self.queue_popup = QueuePopup(self)
@@ -119,9 +137,194 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         """Close project."""
         raise NotImplementedError("Must implement method")
 
-    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
-        """Preview image."""
+    def _close_images_before_loading_project(self) -> bool:
+        """Close all open images (after confirmation) so that a project can be loaded in their place."""
+        if self.data_model.n_paths and not hp.confirm(
+            self,
+            "Loading a project will close the currently open images.<br><b>Do you want to continue?</b>",
+            "Close images?",
+        ):
+            return False
+        self._cancel_all_image_jobs()
+        self._image_widget.on_close_dataset(force=True)
+        return True
+
+    @staticmethod
+    def _read_and_preprocess(
+        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read and preprocess an image, returning the image and its scale.
+
+        This is called from a worker thread, so it must not touch any widgets.
+        """
         raise NotImplementedError("Must implement method")
+
+    def _get_pyramid(self) -> int:
+        """Pyramid level at which images are shown."""
+        return PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
+
+    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
+        """Show or hide the image of a modality, preprocessing it if 'Use preview' is checked."""
+        self._cancel_image_job(modality)
+        # ensure that the controls are shown
+        if widget := self.modality_list.get_widget_for_modality(modality):
+            widget.visible_btn.set_state(state, trigger=False)
+
+        # hiding never requires (re-)processing of the image
+        layer = self.view.get_layer(modality.name)
+        if not state:
+            if layer:
+                layer.visible = False
+            return
+
+        # no need to re-process if the layer is already there
+        pyramid = self._get_pyramid()
+        preprocessing_hash = self._get_preprocessing_hash(modality, pyramid=pyramid)
+        if layer and layer.metadata.get("preview_hash") == preprocessing_hash and not overwrite:
+            layer.visible = True
+            logger.trace(f"Already processed image {modality.name} with {pyramid} pyramid level ({preprocessing_hash})")
+            return
+
+        preprocessing = modality.preprocessing if self.use_preview_check.isChecked() else None
+        self._show_image(modality, preprocessing, preprocessing_hash, pyramid, overwrite=overwrite)
+
+    def on_preview(self, modality: Modality, preprocessing: Preprocessing | None = None) -> None:
+        """Show the image of a modality with the specified (not yet applied) preprocessing."""
+        if preprocessing is None:
+            preprocessing = modality.preprocessing
+        pyramid = self._get_pyramid()
+        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing, pyramid=pyramid)
+        self._show_image(modality, preprocessing, preprocessing_hash, pyramid)
+
+    def _cancel_image_job(self, modality: Modality) -> None:
+        """Cancel the pending job of a modality, if there is one.
+
+        A job that has not started yet exits without doing anything, while the result of a running job is discarded.
+        """
+        worker = self._image_jobs.pop(id(modality), None)
+        if worker is not None:
+            worker.quit()
+
+    def _cancel_all_image_jobs(self) -> None:
+        """Cancel the pending jobs of all modalities, e.g. before the project or the window is closed."""
+        for worker in self._image_jobs.values():
+            worker.quit()
+        self._image_jobs.clear()
+
+    def _is_current_image_job(self, worker: GeneratorWorker, modality: Modality) -> bool:
+        """Check that a job was not superseded or cancelled and that its modality is still part of the project."""
+        return (
+            self._image_jobs.get(id(modality)) is worker
+            and self.registration_model.modalities.get(modality.name) is modality
+        )
+
+    def _show_image(
+        self,
+        modality: Modality,
+        preprocessing: Preprocessing | None,
+        preprocessing_hash: str,
+        pyramid: int,
+        overwrite: bool = False,
+    ) -> None:
+        """Read (and preprocess) the image of a modality in a worker thread and show it once it's ready.
+
+        Parameters
+        ----------
+        modality : Modality
+            Modality to show.
+        preprocessing : Preprocessing | None
+            Preprocessing to apply. If None, the first channel is shown as-is.
+        preprocessing_hash : str
+            Hash stored in the layer's metadata, so that the image is not processed again unless something changed.
+        pyramid : int
+            Pyramid level to read.
+        overwrite : bool
+            Replace the existing layer instead of updating it.
+        """
+        self._cancel_image_job(modality)
+        wrapper = self.data_model.get_wrapper()
+        if not wrapper:
+            return
+        reader = wrapper.get_reader_for_path(modality.path)
+        reader.resolution = modality.pixel_size
+        name = modality.name
+        read_and_preprocess = self._read_and_preprocess
+        # the preprocessing dialog keeps editing its instance, so the worker gets a copy that matches the hash
+        if preprocessing is not None:
+            preprocessing = preprocessing.model_copy(deep=True)
+
+        def _work() -> Generator[None, None, tuple[np.ndarray, tuple[float, float]]]:
+            # yield before doing anything, so that a job that was cancelled before it started exits right away
+            yield
+            try:
+                with MeasureTimer() as timer:
+                    if preprocessing is None:
+                        image = np.asarray(reader.get_channel(0, pyramid, split_rgb=False))
+                        scale = reader.scale_for_pyramid(pyramid)
+                    else:
+                        image, scale = read_and_preprocess(reader, pyramid, preprocessing)
+            except RuntimeError as exc:
+                # superqt silently drops RuntimeErrors (e.g. from SimpleITK) without emitting errored/finished
+                raise ImageProcessingError(str(exc)) from exc
+            logger.trace(f"Processed image {name} in {timer()} at {pyramid} pyramid level ({image.shape})")
+            return image, scale
+
+        worker = create_worker(_work, _start_thread=False, _ignore_errors=True)
+        worker.returned.connect(
+            partial(
+                self._on_image_ready, worker, modality, reader, preprocessing is not None, preprocessing_hash, overwrite
+            )
+        )
+        worker.errored.connect(partial(self._on_image_failed, worker, modality))
+        worker.finished.connect(partial(self._on_image_job_finished, worker, modality))
+        self._image_jobs[id(modality)] = worker
+        self._running_image_jobs.add(worker)
+        self._image_pool.start(worker)
+
+    def _on_image_ready(
+        self,
+        worker: GeneratorWorker,
+        modality: Modality,
+        reader: BaseReader,
+        preprocessed: bool,
+        preprocessing_hash: str,
+        overwrite: bool,
+        result: tuple[np.ndarray, tuple[float, float]],
+    ) -> None:
+        """Add processed image to the viewer, unless the job was superseded or the modality was removed."""
+        if not self._is_current_image_job(worker, modality):
+            return
+        image, scale = result
+        name = modality.name
+        # only unprocessed RGB images keep their color channels
+        rgb = not preprocessed and image.ndim == 3 and image.shape[-1] in (3, 4)
+        layer = self.view.get_layer(name)
+        if layer and (overwrite or layer.rgb != rgb):
+            self.view.remove_layer(name)
+        widget = self.modality_list.get_widget_for_modality(modality)
+        kws = {"rgb": True} if rgb else {"colormap": "gray" if widget is None else widget.colormap}
+        self.view.add_image(
+            image,
+            name=name,
+            scale=scale,
+            units=MICROMETER_UNITS,
+            blending="additive",
+            metadata={"key": reader.key, "preview_hash": preprocessing_hash},
+            **kws,
+        )
+
+    def _on_image_failed(self, worker: GeneratorWorker, modality: Modality, exc: Exception) -> None:
+        """Report error raised while reading or preprocessing an image."""
+        if not self._is_current_image_job(worker, modality):
+            return
+        logger.opt(exception=exc).error(f"Failed to process image '{modality.name}'.")
+        hp.toast(self, "Failed to process image", f"Failed to process image '{modality.name}': {exc}", icon="error")
+
+    def _on_image_job_finished(self, worker: GeneratorWorker, modality: Modality) -> None:
+        """Forget about a job that finished, was aborted or failed."""
+        self._running_image_jobs.discard(worker)
+        if self._image_jobs.get(id(modality)) is worker:
+            del self._image_jobs[id(modality)]
 
     def on_populate_list(self) -> None:
         """Populate list."""
@@ -158,6 +361,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             write_attached=self.write_attached_check.isChecked(),
             write_not_registered=self.write_not_registered_check.isChecked(),
             write_merged=self.write_merged_check.isChecked(),
+            write_native=self.write_native_check.isChecked(),
             as_uint8=self.as_uint8.isChecked(),
             rename=self.rename_check.isChecked(),
             clip=self.clip_combo.currentText(),
@@ -197,7 +401,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
     def on_copy_to_clipboard(self, which: str = "all") -> None:
         """Copy command to clipboard."""
         task = self._queue_registration_model(add_delayed=False, save=False, cli=True)
-        commands_ = [" ".join(command) for command in task.command_iter()]  # type: ignore[union-attr]
+        if not isinstance(task, Task):
+            return
+        commands_ = [" ".join(command) for command in task.command_iter()]
         commands = []
         if which == "preprocess":
             commands = [commands_[0]]
@@ -252,6 +458,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         keys = self.data_model.get_key_for_path(modality.path)
         for key in keys:
             self._image_widget.dset_dlg.on_set_resolution(key, modality.pixel_size)
+        self.on_update_resolution_of_modality(modality)
 
     def on_update_preprocessing_of_modality(self, modality: Modality) -> None:
         """Preview image."""
@@ -259,11 +466,10 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         logger.trace(f"Updated preprocessing of modality: {modality.name}")
 
     def on_update_resolution_of_modality(self, modality: Modality) -> None:
-        """Preview image."""
-        if self.registration_model.modalities[modality.name].pixel_size != modality.pixel_size:
-            self.registration_model.modalities[modality.name].pixel_size = modality.pixel_size
-            self._on_show_modalities()
-            logger.trace(f"Updated resolution of modality: {modality.name} ({modality.pixel_size})")
+        """Redraw the modality after its pixel size has changed."""
+        widget = self.modality_list.get_widget_for_modality(modality)
+        self.on_show_modality(modality, state=widget.visible_btn.state if widget else True)
+        logger.trace(f"Updated resolution of modality: {modality.name} ({modality.pixel_size})")
 
     def on_update_colormap(self, modality: Modality, color: np.ndarray):
         """Update colormap."""
@@ -462,7 +668,6 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
                 "Default: H&E",
                 "Default: postAF(Brightfield)",
                 "Default: postAF(EGFP)",
-                "Default: DAPI",
                 None,
                 "Channel(id): 0",
                 "Channel(name): DAPI",
@@ -528,7 +733,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         if option.startswith("Channel(name)"):
             channel_name = option.split(": ")[-1]
 
-        if not any(v is None for v in [histogram, contrast, factor, default]):
+        if all(v is None for v in [histogram, contrast, factor, default, channel_id, channel_name]):
             logger.warning("Failed to parse pre-processing option.")
             return
 
@@ -571,42 +776,38 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             self.on_show_modality(modality, state=widget.visible_btn.state)  # , overwrite=True)
 
     def on_hide_not_previewed_modalities(self) -> None:
-        """Hide any modality that is not previewed."""
-        hide = self.hide_others_check.isChecked()
-        visible_modalities, maybe_visible_modalities, hidden_modalities = [], [], []
-        widget: QtModalityItem
-        for modality, widget in self.modality_list.model_widget_iter():
-            # if hide is enabled, we should only display the modality currently being pre-processed
-            if hide:
+        """Show only the modalities being previewed when 'Hide others' is on, otherwise restore user's selection."""
+        previewed: set[str] = set()
+        if self.hide_others_check.isChecked():
+            widget: QtModalityItem
+            for modality, widget in self.modality_list.model_widget_iter():
                 if (
                     widget._preprocessing_dlg is not None
                     or (self._crop_dlg is not None and self._crop_dlg.current_modality == modality)
                     or (self._mask_dlg is not None and self._mask_dlg.current_modality == modality)
                 ):
-                    visible_modalities.append(modality.name)
-                else:
-                    if widget.visible_btn.state:
-                        maybe_visible_modalities.append(modality.name)
-                    hidden_modalities.append(modality.name)
-            # otherwise, let's use the user selection
-            else:
-                if widget.visible_btn.state:
-                    visible_modalities.append(modality.name)
-                else:
-                    hidden_modalities.append(modality.name)
+                    previewed.add(modality.name)
 
-        if not visible_modalities:
-            visible_modalities = maybe_visible_modalities
-            hidden_modalities = []
+        # nothing is being previewed (or 'Hide others' is off) - restore whatever the user had selected
+        if not previewed:
+            self._restore_modality_visibility()
+            return
 
-        # actually show/hide widgets
-        visible_modalities = list(set(visible_modalities))
-        hidden_modalities = list(set(hidden_modalities))
+        if self._visibility_before_hide is None:
+            self._visibility_before_hide = {
+                modality.name: widget.visible_btn.state for modality, widget in self.modality_list.model_widget_iter()
+            }
         for modality, widget in self.modality_list.model_widget_iter():
-            if modality.name in hidden_modalities:
-                widget.visible_btn.set_state(False, trigger=True)
-            if modality.name in visible_modalities:
-                widget.visible_btn.set_state(True, trigger=True)
+            widget.visible_btn.set_state(modality.name in previewed, trigger=True)
+
+    def _restore_modality_visibility(self) -> None:
+        """Restore visibility of modalities from before 'Hide others' was applied."""
+        visibility, self._visibility_before_hide = self._visibility_before_hide, None
+        if not visibility:
+            return
+        for modality, widget in self.modality_list.model_widget_iter():
+            if modality.name in visibility:
+                widget.visible_btn.set_state(visibility[modality.name], trigger=True)
 
     def on_hide_modalities(
         self, visible_modalities: Modality | list[Modality] | list[str], hide: bool | None = None
@@ -651,6 +852,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         for modality_, widget in self.modality_list.model_widget_iter():
             if modality.name == modality_.name:
                 self.on_show_modality(modality_, state=widget.visible_btn.state, overwrite=not preview)
+        # restore other modalities if they were hidden while previewing
+        self.on_hide_not_previewed_modalities()
 
     def on_rename_modality(self, widget, new_name: str) -> None:
         """Rename modality."""
@@ -1228,6 +1431,12 @@ class ImageWsiWindow(SingleViewerMixin):
         READER_CONFIG.only_last_pyramid = True
         READER_CONFIG.init_pyramid = False
         READER_CONFIG.split_czi = True
+
+    def closeEvent(self, evt: ty.Any) -> None:
+        """Close window, cancelling any queued image jobs so that closing doesn't have to wait for them."""
+        super().closeEvent(evt)
+        if evt.isAccepted() and hasattr(self, "plugin"):
+            self.plugin._cancel_all_image_jobs()
 
     @property
     def view(self):

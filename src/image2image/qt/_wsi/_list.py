@@ -36,6 +36,7 @@ if ty.TYPE_CHECKING:
 logger = logger.bind(src="QtModalityList")
 
 PALETTE: dict[str, list[str]] | None = None
+PALETTE_SIZE = 256
 
 
 class QtModalityItem(QFrame):
@@ -700,15 +701,19 @@ class QtModalityList(QScrollArea):
 
     def get_magic_targets(self, source: Modality) -> list[Modality]:
         """Return loaded modalities that can be selected as Magic translation targets."""
-        return [modality for modality in self.model_iter() if modality != source]
+        return [modality for modality in self.model_iter() if modality.name != source.name]
 
     def on_make_modality_item(self, modality: Modality) -> QtModalityItem:
         """Make dataset item."""
-        index = self._layout.count() - 1
+        used_colors = set(self.used_colors)
+        index = len(self.widgets)
         color = get_next_color(index)
-        while color in self.used_colors:
-            color = get_next_color(index)
+        # pick the next unused color, but give up once the whole palette has been checked
+        for _ in range(PALETTE_SIZE):
+            if color.lower() not in used_colors:
+                break
             index += 1
+            color = get_next_color(index)
 
         widget = QtModalityItem(modality, parent=self, color=color, valis=self.valis)
         widget.evt_delete.connect(self.on_remove)
@@ -734,7 +739,7 @@ class QtModalityList(QScrollArea):
         """Filter by dataset name."""
         if filters == "":
             filters = []
-        self._dataset_filters = ensure_list(filters)
+        self._dataset_filters = [filter_.lower() for filter_ in ensure_list(filters)]
 
         check_dataset = any(self._dataset_filters)
 
@@ -781,11 +786,14 @@ class QtModalityList(QScrollArea):
             sorted_by = [widget.modality.path for widget in widgets]
         # obtain order of indices
         indices = index_natsorted(sorted_by, reverse=reverse)
+        ordered = order_by_index(widgets, indices)
         with suppress(RuntimeError):
             for widget in widgets:
                 self._layout.removeWidget(widget)
-            for widget in order_by_index(widgets, indices):
+            for widget in ordered:
                 self._layout.insertWidget(0, widget)
+        # keep iteration order (used e.g. when recoloring) in sync with the displayed order
+        self.widgets = {Path(widget.modality.path): widget for widget in reversed(ordered)}
 
     def on_remove(self, modality: Modality, force: bool = False) -> None:
         """Remove image/modality from the list."""
@@ -807,8 +815,13 @@ class QtModalityList(QScrollArea):
         registration_model = self.registration_model
         for name in natsorted(registration_model.get_image_modalities(with_attachment=False)):
             modality = registration_model.modalities[name]
-            if not self._check_existing(modality):
-                self.on_make_modality_item(modality)
+            widget = self.get_widget_for_modality(modality)
+            if widget is not None and widget.modality is modality:
+                continue
+            # the card exists but holds a different (stale) modality instance, so recreate it
+            if widget is not None:
+                self._remove_by_modality(modality)
+            self.on_make_modality_item(modality)
         # remove non-existing widgets
         keys = list(self.key_iter())
         for key in keys:
@@ -816,10 +829,6 @@ class QtModalityList(QScrollArea):
             if not modality:
                 self._remove_by_modality(key)
         logger.debug("Populated modality list.")
-
-    def _check_existing(self, modality: Modality) -> bool:  # type: ignore[override]
-        """Check whether model already exists."""
-        return any(modality_ == modality for modality_ in self.model_iter())
 
     def remove_by_modality(self, modality: Modality) -> None:
         """Remove model."""
@@ -875,10 +884,10 @@ def get_next_color(n: int, kind: str = "normal") -> str:
 
         if kind not in PALETTE:
             if kind in ["protanomaly", "deuteranomaly", "tritanomaly"]:
-                PALETTE[kind] = glasbey.create_palette(palette_size=256, colorblind_safe=True, cvd_type=kind)
+                PALETTE[kind] = glasbey.create_palette(palette_size=PALETTE_SIZE, colorblind_safe=True, cvd_type=kind)
             elif kind == "bright":
-                PALETTE[kind] = glasbey.create_palette(palette_size=256, lightness_bounds=(40, 90))
+                PALETTE[kind] = glasbey.create_palette(palette_size=PALETTE_SIZE, lightness_bounds=(40, 90))
             else:
-                PALETTE[kind] = glasbey.create_palette(palette_size=256)
-        return PALETTE[kind][n]
+                PALETTE[kind] = glasbey.create_palette(palette_size=PALETTE_SIZE)
+        return PALETTE[kind][n % PALETTE_SIZE]
     return get_random_hex_color()
