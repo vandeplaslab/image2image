@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import qtextra.helpers as hp
 import tifffile
 from image2image_reg.models import Preprocessing
 from image2image_reg.workflows.elastix import ElastixReg
@@ -133,10 +134,13 @@ class _Reader:
     def get_thumbnail(self) -> tuple[np.ndarray, tuple[float, float]]:
         return self._image, (1.0, 1.0)
 
-    def get_channel_axis_and_n_channels(self) -> tuple[None, int]:
-        return None, 1
+    def scale_for_pyramid(self, _pyramid: int) -> tuple[float, float]:
+        return self.resolution, self.resolution
 
-    def get_channel(self, _index: int, _pyramid: int) -> np.ndarray:
+    def get_channel(self, _index: int, _pyramid: int, split_rgb: bool | None = None) -> np.ndarray:
+        # like image2image-io, RGB images are split into separate channels unless told otherwise
+        if self.is_rgb and split_rgb is not False:
+            return self._image[..., 0]
         return self._image
 
 
@@ -155,10 +159,12 @@ class _Wrapper:
 
 @pytest.fixture
 def plugin(qtbot) -> ImageElastixPlugin:
-    """Elastix plugin."""
+    """Elastix plugin that doesn't leave any image jobs behind."""
     widget = ImageElastixPlugin(None)
     qtbot.addWidget(widget)
-    return widget
+    yield widget
+    widget._cancel_all_image_jobs()
+    _wait_for_images(qtbot, widget)
 
 
 def _load(plugin, monkeypatch, tmp_path, names: list[str], clean_names: list[str] | None = None) -> _Wrapper:
@@ -174,6 +180,11 @@ def _load(plugin, monkeypatch, tmp_path, names: list[str], clean_names: list[str
     return wrapper
 
 
+def _wait_for_images(qtbot, plugin) -> None:
+    """Wait until all images were read and preprocessed in the background."""
+    qtbot.waitUntil(lambda: not plugin._running_image_jobs, timeout=5000)
+
+
 def test_duplicate_image_names_get_unique_cards(plugin, monkeypatch, tmp_path) -> None:
     """Images with the same name from different directories all get a card."""
     _load(plugin, monkeypatch, tmp_path, ["one", "two", "three"], ["image", "image", "other"])
@@ -181,19 +192,133 @@ def test_duplicate_image_names_get_unique_cards(plugin, monkeypatch, tmp_path) -
     assert len(plugin.modality_list.widgets) == 3
 
 
-def test_spatial_preview_adds_layer_with_current_hash(plugin, monkeypatch, tmp_path) -> None:
+def test_spatial_preview_adds_layer_with_current_hash(qtbot, plugin, monkeypatch, tmp_path) -> None:
     """Spatial preview works without an existing layer and records the previewed settings."""
     _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
     modality = plugin.registration_model.modalities["image"]
     plugin.view.remove_layer("image")
 
-    plugin.on_preview_transform(modality, modality.preprocessing)
+    plugin.on_preview(modality, modality.preprocessing)
+    _wait_for_images(qtbot, plugin)
     layer = plugin.view.get_layer("image")
     assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, modality.preprocessing)
 
     rotated = modality.preprocessing.model_copy(update={"rotate_counter_clockwise": 90})
-    plugin.on_preview_transform(modality, rotated)
+    plugin.on_preview(modality, rotated)
+    _wait_for_images(qtbot, plugin)
     assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, rotated)
+
+
+def test_newer_preview_supersedes_pending_one(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """Only the most recently requested preview ends up in the viewer."""
+    _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    modality = plugin.registration_model.modalities["image"]
+    rotated = modality.preprocessing.model_copy(update={"rotate_counter_clockwise": 90})
+    translated = modality.preprocessing.model_copy(update={"translate_x": 5})
+
+    plugin.on_preview(modality, rotated)
+    plugin.on_preview(modality, translated)
+    _wait_for_images(qtbot, plugin)
+    layer = plugin.view.get_layer("image")
+    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, translated)
+
+
+def test_hiding_cancels_pending_image(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """A modality that is hidden while its image is being processed stays hidden."""
+    _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    modality = plugin.registration_model.modalities["image"]
+
+    plugin.on_show_modality(modality, overwrite=True)
+    plugin.on_show_modality(modality, state=False)
+    _wait_for_images(qtbot, plugin)
+    layer = plugin.view.get_layer("image")
+    assert layer is None or not layer.visible
+
+
+def test_show_without_preview_skips_thumbnail(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """When preview is off, the (unused) thumbnail is never read."""
+    wrapper = _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    modality = plugin.registration_model.modalities["image"]
+    with hp.qt_signals_blocked(plugin.use_preview_check):
+        plugin.use_preview_check.setChecked(False)
+
+    calls = []
+    monkeypatch.setattr(wrapper.readers[0], "get_thumbnail", lambda: calls.append(True))
+    plugin.on_show_modality(modality, overwrite=True)
+    _wait_for_images(qtbot, plugin)
+    assert not calls
+    layer = plugin.view.get_layer("image")
+    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, preview=False)
+
+
+def test_show_rgb_without_preview(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """Unprocessed RGB images are shown with all of their color channels."""
+    wrapper = _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    reader = wrapper.readers[0]
+    reader.is_rgb = True
+    reader._image = np.zeros((16, 16, 3), dtype=np.uint8)
+    with hp.qt_signals_blocked(plugin.use_preview_check):
+        plugin.use_preview_check.setChecked(False)
+
+    plugin.on_show_modality(plugin.registration_model.modalities["image"], overwrite=True)
+    _wait_for_images(qtbot, plugin)
+    assert plugin.view.get_layer("image").rgb
+
+
+def test_runtime_error_is_reported(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """RuntimeErrors (e.g. from SimpleITK) are reported and the job still finishes."""
+    _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+
+    def _fail(*_args):
+        raise RuntimeError("sitk failed")
+
+    toasts = []
+    monkeypatch.setattr(plugin, "_read_and_preprocess", _fail)
+    monkeypatch.setattr(hp, "toast", lambda *args, **_kwargs: toasts.append(args))
+    plugin.on_show_modality(plugin.registration_model.modalities["image"], overwrite=True)
+    _wait_for_images(qtbot, plugin)
+    assert len(toasts) == 1
+    assert "sitk failed" in toasts[0][2]
+    assert not plugin._image_jobs
+
+
+def test_renaming_keeps_pending_image(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """An image that is still being processed when its modality is renamed is shown under the new name."""
+    _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    modality = plugin.registration_model.modalities["image"]
+    plugin.view.remove_layer("image")
+
+    plugin.on_show_modality(modality, overwrite=True)
+    plugin.on_rename_modality(plugin.modality_list.get_widget_for_modality(modality), "renamed")
+    _wait_for_images(qtbot, plugin)
+    assert plugin.view.get_layer("image") is None
+    assert plugin.view.get_layer("renamed") is not None
+
+
+def test_worker_gets_copy_of_preprocessing(qtbot, plugin, monkeypatch, tmp_path) -> None:
+    """Edits made in the preprocessing dialog while a job runs don't leak into that job."""
+    wrapper = _load(plugin, monkeypatch, tmp_path, ["image"])
+    _wait_for_images(qtbot, plugin)
+    modality = plugin.registration_model.modalities["image"]
+    seen = []
+
+    def _record(_reader, _pyramid, preprocessing):
+        seen.append(preprocessing)
+        return wrapper.readers[0]._image, (1.0, 1.0)
+
+    monkeypatch.setattr(plugin, "_read_and_preprocess", _record)
+    preprocessing = modality.preprocessing.model_copy(deep=True)
+    plugin.on_preview(modality, preprocessing)
+    _wait_for_images(qtbot, plugin)
+    assert seen == [preprocessing]
+    assert seen[0] is not preprocessing
 
 
 def test_hiding_does_not_process_image(plugin, monkeypatch, tmp_path) -> None:

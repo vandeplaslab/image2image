@@ -7,7 +7,6 @@ from pathlib import Path
 
 import qtextra.helpers as hp
 from koyo.secret import hash_parameters
-from koyo.timer import MeasureTimer
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.config import THEMES
@@ -23,10 +22,12 @@ from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
 from image2image.qt._wsi._paths import RegistrationMap
-from image2image.utils.utilities import MICROMETER_UNITS, get_i2reg_path, pad_str
+from image2image.utils.utilities import get_i2reg_path, pad_str
 from image2image.utils.valis import guess_preprocessing
 
 if ty.TYPE_CHECKING:
+    import numpy as np
+    from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.elastix import ElastixReg
 
@@ -205,7 +206,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         connect(self.modality_list.evt_hide_others, self.on_hide_modalities, state=state)
         connect(self.modality_list.evt_preview_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_set_preprocessing, self.on_update_preprocessing_of_modality, state=state)
-        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview_transform, state=state)
+        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_preprocessing_close, self.on_preview_close, state=state)
         connect(self.registration_map.evt_message, self.show_status_message)
         connect(self.registration_map.evt_valid, self.on_validate_registrations)
@@ -232,150 +233,19 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         self.registration_map.populate_images()
         logger.trace(f"Updated modality name: {old_name} -> {modality.name}")
 
-    def on_preview(self, modality: Modality, preprocessing: Preprocessing | None = None) -> None:
-        """Preview image."""
+    @staticmethod
+    def _read_and_preprocess(
+        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview
 
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview in {timer()} at {pyramid} pyramid level ({image.shape})"
-            )
-
-    def on_preview_transform(self, modality: Modality, preprocessing: Preprocessing) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview transform in {timer()} with {pyramid} pyramid level"
-            )
-
-    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        preprocessing_hash = self._get_preprocessing_hash(modality)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-        preview = self.use_preview_check.isChecked()
-        layer = self.view.get_layer(modality.name)
-
-        # ensure that the controls are shown
-        if widget := self.modality_list.get_widget_for_modality(modality):
-            widget.visible_btn.set_state(state, trigger=False)
-
-        # hiding never requires (re-)processing of the image
-        if not state:
-            if layer:
-                layer.visible = False
-            return
-
-        # no need to re-process if the layer is already there
-        if layer and layer.metadata.get("preview_hash") == preprocessing_hash and not overwrite:
-            layer.visible = state
-            logger.trace(f"Already processed image {modality.name} with {pyramid} pyramid level ({preprocessing_hash})")
-            return
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                _channel_axis, _ = reader.get_channel_axis_and_n_channels()
-                reader.resolution = modality.pixel_size
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-
-                if preview:
-                    image, resolution = preprocess_preview(
-                        image, reader.is_rgb, scale[0], modality.preprocessing, resize=False
-                    )
-                    scale = (resolution, resolution)
-                else:
-                    image = reader.get_channel(0, pyramid)
-
-                widget = self.modality_list.get_widget_for_modality(modality)
-                kws, overwrite = (
-                    ({"rgb": True}, True)
-                    if (reader.is_rgb and not preview)
-                    else (
-                        {"colormap": "gray" if widget is None else widget.colormap},
-                        overwrite if not reader.is_rgb else True,
-                    )
-                )
-                if overwrite and layer:
-                    self.view.remove_layer(modality.name)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                    **kws,
-                )
-                logger.trace(f"Processed image {modality.name} in {timer()} with {pyramid} pyramid level")
+        if pyramid == -1:
+            image, scale = reader.get_thumbnail()
+        else:
+            image, scale = reader.pyramid[pyramid], reader.scale_for_pyramid(pyramid)
+        image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
+        return image, (resolution, resolution)
 
     def on_populate_list(self) -> None:
         """Populate list."""
@@ -420,6 +290,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                 if reader and self.registration_model.has_modality(path=reader.path):
                     modality = self.registration_model.remove_modality(path=reader.path)
                     if modality:
+                        self._cancel_image_job(modality)
                         self.view.remove_layer(modality.name)
                         self.view.remove_layer(f"{modality.name} (preview)")
         # Populate table
@@ -595,6 +466,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self.registration_model and (
             force or hp.confirm(self, "Are you sure you want to close the project?", "Close project?")
         ):
+            self._cancel_all_image_jobs()
             self.name_label.setText("")
             self._image_widget.on_close_dataset(force=True)
             self._registration_model = None
