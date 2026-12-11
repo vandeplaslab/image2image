@@ -419,6 +419,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             try:
                 project = ValisReg.from_path(path_.parent if path_.is_file() else path_)
                 if project:
+                    # close open images while the old model is still active, so they are not removed from (or
+                    # mixed into) the newly loaded project
+                    if not self._close_images_before_loading_project():
+                        return
                     self._registration_model = project
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
@@ -428,7 +432,6 @@ class ImageValisPlugin(ImageWsiPluginWidget):
                     self.non_rigid_check.setChecked(project.non_rigid_registration)
                     self.micro_check.setChecked(project.micro_registration)
                     self.micro_fraction.setValue(project.micro_registration_fraction)
-                    self._image_widget.on_close_dataset()
                     paths = [modality.path for modality in project.modalities.values()]
                     if paths:
                         self._image_widget.on_set_path(paths)
