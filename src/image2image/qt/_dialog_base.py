@@ -549,6 +549,102 @@ class BasePluginMixin(ImageViewMixin):
         )
         return menu_help
 
+    @staticmethod
+    def on_open_launcher(*args: str) -> None:
+        """Open launcher application."""
+        create_new_window("", *args)
+
+    @staticmethod
+    def on_open_convert(*args: str) -> None:
+        """Open convert application."""
+        if not STATE.allow_convert:
+            hp.warn_pretty(
+                None,
+                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
+                "App not available on this platform.",
+            )
+            return
+        create_new_window("convert", *args)
+
+    @staticmethod
+    def on_open_volume(*args: str) -> None:
+        """Open the OME-Zarr Volume Builder application."""
+        create_new_window("volume", *args)
+
+    @staticmethod
+    def on_open_illumination(*args: str) -> None:
+        """Open the illumination and background correction application."""
+        create_new_window("illumination", *args)
+
+    @staticmethod
+    def on_open_stains(*args: str) -> None:
+        """Open stain separation and reference normalization."""
+        create_new_window("stains", *args)
+
+    @staticmethod
+    def on_open_fusion(*args: str) -> None:
+        """Open fusion application."""
+        create_new_window("fusion", *args)
+
+    @staticmethod
+    def on_open_merge(*args: str) -> None:
+        """Open merge application."""
+        create_new_window("merge", *args)
+
+    @staticmethod
+    def on_open_register(*args: str) -> None:
+        """Open register application."""
+        create_new_window("register", *args)
+
+    @staticmethod
+    def on_open_viewer(*args: str) -> None:
+        """Open viewer application."""
+        create_new_window("viewer", *args)
+
+    @staticmethod
+    def on_open_crop(*args: str) -> None:
+        """Open crop application."""
+        create_new_window("crop", *args)
+
+    @staticmethod
+    def on_open_elastix(*args: str) -> None:
+        """Open elastix application."""
+        create_new_window("elastix", *args)
+
+    @staticmethod
+    def on_open_valis(*args: str) -> None:
+        """Open valis application."""
+        if not STATE.allow_valis:
+            logger.error("Valis and/or pyvips is not installed on this machine.")
+        #     hp.warn_pretty(
+        #     None,
+        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
+        #     "App not available on this platform.",
+        # )
+        # return
+
+        create_new_window("valis", *args)
+
+    @staticmethod
+    def on_open_serial(*args: str) -> None:
+        """Open the serial-section preparation and reconstruction workflow."""
+        create_new_window("serial", *args)
+
+    @staticmethod
+    def on_open_validate(*args: str) -> None:
+        """Open independent registration validation and deformation analysis."""
+        create_new_window("validate", *args)
+
+    @staticmethod
+    def on_open_annotate(*args: str) -> None:
+        """Open the Annotation and Label Editor."""
+        create_new_window("annotate", *args)
+
+    @staticmethod
+    def on_open_runner(*args: str) -> None:
+        """Open Elastix/Valis runner application."""
+        create_new_window("runner", *args)
+
 
 class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePluginMixin):
     """Base class window for all apps."""
@@ -846,102 +942,6 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
     def on_save_config(self) -> None:
         """Save configuration file."""
         self.CONFIG.save()
-
-    @staticmethod
-    def on_open_launcher(*args: str) -> None:
-        """Open launcher application."""
-        create_new_window("", *args)
-
-    @staticmethod
-    def on_open_convert(*args: str) -> None:
-        """Open convert application."""
-        if not STATE.allow_convert:
-            hp.warn_pretty(
-                None,
-                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
-                "App not available on this platform.",
-            )
-            return
-        create_new_window("convert", *args)
-
-    @staticmethod
-    def on_open_volume(*args: str) -> None:
-        """Open the OME-Zarr Volume Builder application."""
-        create_new_window("volume", *args)
-
-    @staticmethod
-    def on_open_illumination(*args: str) -> None:
-        """Open the illumination and background correction application."""
-        create_new_window("illumination", *args)
-
-    @staticmethod
-    def on_open_stains(*args: str) -> None:
-        """Open stain separation and reference normalization."""
-        create_new_window("stains", *args)
-
-    @staticmethod
-    def on_open_fusion(*args: str) -> None:
-        """Open fusion application."""
-        create_new_window("fusion", *args)
-
-    @staticmethod
-    def on_open_merge(*args: str) -> None:
-        """Open merge application."""
-        create_new_window("merge", *args)
-
-    @staticmethod
-    def on_open_register(*args: str) -> None:
-        """Open register application."""
-        create_new_window("register", *args)
-
-    @staticmethod
-    def on_open_viewer(*args: str) -> None:
-        """Open viewer application."""
-        create_new_window("viewer", *args)
-
-    @staticmethod
-    def on_open_crop(*args: str) -> None:
-        """Open crop application."""
-        create_new_window("crop", *args)
-
-    @staticmethod
-    def on_open_elastix(*args: str) -> None:
-        """Open elastix application."""
-        create_new_window("elastix", *args)
-
-    @staticmethod
-    def on_open_valis(*args: str) -> None:
-        """Open valis application."""
-        if not STATE.allow_valis:
-            logger.error("Valis and/or pyvips is not installed on this machine.")
-        #     hp.warn_pretty(
-        #     None,
-        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
-        #     "App not available on this platform.",
-        # )
-        # return
-
-        create_new_window("valis", *args)
-
-    @staticmethod
-    def on_open_serial(*args: str) -> None:
-        """Open the serial-section preparation and reconstruction workflow."""
-        create_new_window("serial", *args)
-
-    @staticmethod
-    def on_open_validate(*args: str) -> None:
-        """Open independent registration validation and deformation analysis."""
-        create_new_window("validate", *args)
-
-    @staticmethod
-    def on_open_annotate(*args: str) -> None:
-        """Open the Annotation and Label Editor."""
-        create_new_window("annotate", *args)
-
-    @staticmethod
-    def on_open_runner(*args: str) -> None:
-        """Open Elastix/Valis runner application."""
-        create_new_window("runner", *args)
 
 
 def create_new_window(plugin: str, *extra_args: ty.Any) -> None:
