@@ -101,6 +101,28 @@ def test_magic_targets_exclude_source_by_name(modality_list) -> None:
     assert sorted(m.name for m in modality_list.get_magic_targets(source)) == ["b_image", "c_image"]
 
 
+def test_auto_attach_uses_file_stems_and_selected_pixel_size(
+    modality_list: QtModalityList, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Each dropped shape or point file becomes a named attachment at the selected resolution."""
+    project = modality_list.registration_model
+    card = modality_list.get_widget_for_modality(project.modalities["a_image"])
+    shapes = tmp_path / "regions.geojson"
+    points = tmp_path / "centroids.csv"
+    shapes.write_text('{"type": "FeatureCollection", "features": []}')
+    points.write_text("x,y\n1,2\n")
+    monkeypatch.setattr(card, "_get_attachment_pixel_size", lambda: 2.5)
+
+    card.auto_add_attachments([str(shapes), str(points)])
+
+    assert project.attachment_shapes == {
+        "regions": {"files": [str(shapes.resolve())], "pixel_size": 2.5, "attach_to": "a_image"}
+    }
+    assert project.attachment_points == {
+        "centroids": {"files": [str(points.resolve())], "pixel_size": 2.5, "attach_to": "a_image"}
+    }
+
+
 def test_task_uses_clip_and_native_resolution(tmp_path) -> None:
     """Export options from the UI end up in the write command and the task id."""
     project = ElastixReg(name="test", output_dir=tmp_path, init=False)

@@ -463,11 +463,6 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             self._image_widget.dset_dlg.on_set_resolution(key, modality.pixel_size)
         self.on_update_resolution_of_modality(modality)
 
-    def on_update_preprocessing_of_modality(self, modality: Modality) -> None:
-        """Preview image."""
-        self.registration_model.modalities[modality.name].preprocessing = modality.preprocessing
-        logger.trace(f"Updated preprocessing of modality: {modality.name}")
-
     def on_update_resolution_of_modality(self, modality: Modality) -> None:
         """Redraw the modality after its pixel size has changed."""
         widget = self.modality_list.get_widget_for_modality(modality)

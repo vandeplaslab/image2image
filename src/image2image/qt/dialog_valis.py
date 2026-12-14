@@ -182,7 +182,6 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_show, self.on_show_modality, state=state)
         connect(self.modality_list.evt_resolution, self.on_update_resolution_from_list, state=state)
-        connect(self.modality_list.evt_set_preprocessing, self.on_update_preprocessing_of_modality, state=state)
         connect(self.modality_list.evt_color, self.on_update_colormap, state=state)
         connect(self.modality_list.evt_preprocessing_close, self.on_preview_close, state=state)
 

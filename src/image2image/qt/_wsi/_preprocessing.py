@@ -169,8 +169,6 @@ class PreprocessingDialog(QtFramelessTool):
         self.set_from_model()
         self.lock(locked)
         self.on_toggle_available()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = True
 
     def lock(self, lock: bool) -> None:
         """Lock/unlock widgets."""
@@ -330,9 +328,6 @@ class PreprocessingDialog(QtFramelessTool):
         """Accept."""
         self.evt_update.emit(self.preprocessing)
         self.evt_set_preprocessing.emit(self.preprocessing)
-        parent = self.parent()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = False
         self.close()
 
     def on_close(self) -> None:
@@ -346,9 +341,6 @@ class PreprocessingDialog(QtFramelessTool):
             return False
         self._cancel_magic()
         self.evt_update.emit(self.modality.preprocessing)
-        parent = self.parent()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = False
         self.close()
         return None
 

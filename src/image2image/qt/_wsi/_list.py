@@ -49,23 +49,18 @@ class QtModalityItem(QFrame):
     evt_show = Signal(Modality, bool)
     evt_rename = Signal(object, str)
     evt_resolution = Signal(Modality)
-    evt_set_preprocessing = Signal(Modality)
     evt_hide_others = Signal(Modality)
     evt_preview_preprocessing = Signal(Modality, Preprocessing)
     evt_preview_transform_preprocessing = Signal(Modality, Preprocessing)
     evt_preprocessing_close = Signal(Modality)
     evt_color = Signal(Modality, object)
     _evt_color_changed = Signal(str, str)
-    evt_mask = Signal(Modality, bool)
-    evt_crop = Signal(Modality, bool)
 
     _preprocessing_dlg: PreprocessingDialog | None = None
     _mode: bool = False
     modality: Modality
-    previewing: bool = False
 
     def __init__(self, modality: Modality, parent: QtModalityList, color="#808080", valis: bool = False):
-        self.key = modality.name
         self.modality = modality
         super().__init__(parent)
         self.setProperty("card", True)
@@ -370,15 +365,15 @@ class QtModalityItem(QFrame):
             pass
         self._set_from_model()
 
-    def _get_attachment_metadata(self) -> tuple[str | None, float | None]:
-        """Return attachment metadata."""
+    def _get_attachment_pixel_size(self) -> float | None:
+        """Return the selected source pixel size, or None if cancelled."""
         from image2image.qt._wsi._attachment import AttachWidget
 
         dlg = AttachWidget(hp.get_main_window(self), pixel_sizes=(1.0, self.modality.pixel_size))
         dlg.show_in_center_of_screen(show=False)
         if dlg.exec_() == QDialog.DialogCode.Accepted:  # type: ignore[attr-defined]
-            return None, dlg.source_pixel_size
-        return None, None
+            return dlg.source_pixel_size
+        return None
 
     def auto_add_attachments(self, filelist: list[str]) -> None:
         """Add any attachment."""
@@ -390,23 +385,20 @@ class QtModalityItem(QFrame):
             elif file.suffix in [".csv", ".txt", ".tsv", ".parquet"]:
                 points.append(file)
         if shapes or points:
-            name, pixel_size = self._get_attachment_metadata()
-            if name is None and pixel_size is None:
-                hp.toast(hp.get_main_window(), "Error", "No attachment name or pixel size provided.", icon="warning")
+            pixel_size = self._get_attachment_pixel_size()
+            if pixel_size is None:
+                hp.toast(hp.get_main_window(), "Error", "No attachment pixel size provided.", icon="warning")
                 return
             if shapes:
-                self._attach_shapes(shapes, name, pixel_size)
+                self._attach_shapes(shapes, pixel_size)
             if points:
-                self._attach_points(points, name, pixel_size)
+                self._attach_points(points, pixel_size)
             self._set_from_model()
 
-    def _attach_shapes(self, filelist: list[str], name: str | None, pixel_size: float | None) -> None:
-        if name:
-            self.registration_model.add_attachment_geojson(self.modality.name, name, filelist, pixel_size=pixel_size)
-        else:
-            for path in filelist:
-                name = Path(path).stem
-                self.registration_model.add_attachment_geojson(self.modality.name, name, [path], pixel_size=pixel_size)
+    def _attach_shapes(self, filelist: ty.Sequence[PathLike], pixel_size: float) -> None:
+        for path in filelist:
+            name = Path(path).stem
+            self.registration_model.add_attachment_geojson(self.modality.name, name, [path], pixel_size=pixel_size)
         logger.debug(f"Attached {len(filelist)} GeoJSON files to {self.modality.name}.")
 
     def on_attach_geojson(self) -> None:
@@ -420,20 +412,17 @@ class QtModalityItem(QFrame):
         )
         if shapes:
             self.CONFIG.update(last_dir=Path(shapes[0]).parent)
-            name, pixel_size = self._get_attachment_metadata()
-            if name is None and pixel_size is None:
-                hp.toast(self, "Error", "No attachment name or pixel size provided.", icon="warning")
+            pixel_size = self._get_attachment_pixel_size()
+            if pixel_size is None:
+                hp.toast(self, "Error", "No attachment pixel size provided.", icon="warning")
                 return
-            self._attach_shapes(shapes, name, pixel_size)
+            self._attach_shapes(shapes, pixel_size)
             self._set_from_model()
 
-    def _attach_points(self, filelist: list[PathLike], name: str | None, pixel_size: float | None) -> None:
-        if name:
-            self.registration_model.add_attachment_points(self.modality.name, name, filelist, pixel_size=pixel_size)
-        else:
-            for path in filelist:
-                name = Path(path).stem
-                self.registration_model.add_attachment_points(self.modality.name, name, [path], pixel_size=pixel_size)
+    def _attach_points(self, filelist: ty.Sequence[PathLike], pixel_size: float) -> None:
+        for path in filelist:
+            name = Path(path).stem
+            self.registration_model.add_attachment_points(self.modality.name, name, [path], pixel_size=pixel_size)
         logger.debug(f"Attached {len(filelist)} point files to {self.modality.name}.")
 
     def on_attach_points(self) -> None:
@@ -447,11 +436,11 @@ class QtModalityItem(QFrame):
         )
         if paths:
             self.CONFIG.update(last_dir=Path(paths[0]).parent)
-            name, pixel_size = self._get_attachment_metadata()
-            if name is None and pixel_size is None:
-                hp.toast(self, "Error", "No attachment name or pixel size provided.", icon="warning")
+            pixel_size = self._get_attachment_pixel_size()
+            if pixel_size is None:
+                hp.toast(self, "Error", "No attachment pixel size provided.", icon="warning")
                 return
-            self._attach_points(paths, name, pixel_size)
+            self._attach_points(paths, pixel_size)
             self._set_from_model()
 
     @property
@@ -539,7 +528,6 @@ class QtModalityItem(QFrame):
         """Open pre-processing dialog."""
         from image2image.qt._wsi._preprocessing import PreprocessingDialog
 
-        self.previewing = True
         try:
             self._preprocessing_dlg.show_below_widget(self)
         except (RuntimeError, AttributeError):
@@ -566,7 +554,6 @@ class QtModalityItem(QFrame):
 
     def _on_close_preprocessing(self) -> None:
         self._preprocessing_dlg = None
-        self.previewing = False
         self.evt_preprocessing_close.emit(self.modality)
         logger.trace(f"Pre-processing dialog closed for {self.modality.name}.")
 
@@ -611,11 +598,6 @@ class QtModalityItem(QFrame):
         self.crop_btn.setVisible(self.modality.preprocessing.is_cropped())
         self._on_update_preprocessing(self.modality.preprocessing)
 
-    def toggle_visible(self, state: bool) -> None:
-        """Toggle visibility icon."""
-        with hp.qt_signals_blocked(self.visible_btn):
-            self.visible_btn.state = not state
-
 
 class QtModalityList(QScrollArea):
     """List of notifications."""
@@ -623,17 +605,12 @@ class QtModalityList(QScrollArea):
     evt_delete = Signal(Modality)
     evt_show = Signal(Modality, bool)
     evt_rename = Signal(object, str)
-    evt_name = Signal(str, Modality)
     evt_resolution = Signal(Modality)
     evt_hide_others = Signal(Modality)
-    evt_set_preprocessing = Signal(Modality)
     evt_preview_preprocessing = Signal(Modality, Preprocessing)
     evt_preview_transform_preprocessing = Signal(Modality, Preprocessing)
     evt_preprocessing_close = Signal(Modality)
-    evt_remove = Signal(Modality)
     evt_color = Signal(Modality, object)
-    evt_mask = Signal(Modality, bool)
-    evt_crop = Signal(Modality, bool)
 
     def __init__(self, parent: ImageElastixWindow | ImageValisWindow, valis: bool = False):
         super().__init__(parent)
@@ -717,18 +694,14 @@ class QtModalityList(QScrollArea):
 
         widget = QtModalityItem(modality, parent=self, color=color, valis=self.valis)
         widget.evt_delete.connect(self.on_remove)
-        # widget.evt_remove.connect(self.remove_item)
         widget.evt_show.connect(self.evt_show.emit)
         widget.evt_rename.connect(self.evt_rename.emit)
         widget.evt_resolution.connect(self.evt_resolution.emit)
         widget.evt_hide_others.connect(self.evt_hide_others.emit)
         widget.evt_preview_preprocessing.connect(self.evt_preview_preprocessing.emit)
-        widget.evt_set_preprocessing.connect(self.evt_set_preprocessing.emit)
         widget.evt_preview_transform_preprocessing.connect(self.evt_preview_transform_preprocessing.emit)
         widget.evt_preprocessing_close.connect(self.evt_preprocessing_close.emit)
         widget.evt_color.connect(self.evt_color.emit)
-        widget.evt_mask.connect(self.evt_mask.emit)
-        widget.evt_crop.connect(self.evt_crop.emit)
         self.widgets[Path(modality.path)] = widget
         self._layout.insertWidget(self._layout.count() - 1, widget)
         self.validate()
@@ -859,11 +832,6 @@ class QtModalityList(QScrollArea):
         """Toggle mask icon."""
         for widget in self.widget_iter():
             widget.toggle_crop()
-
-    def toggle_visible(self, names: list[str]) -> None:
-        """Toggle visibility icon of items."""
-        for model, widget in self.model_widget_iter():
-            widget.visible_btn.set_state(model.name not in names, trigger=False)
 
     def get_color(self, modality: Modality) -> str:
         """Get color."""
