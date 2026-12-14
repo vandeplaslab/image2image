@@ -110,9 +110,9 @@ class ImageIlluminationWindow(Window):
         self.tabs.addTab(self._make_output(), "Export")
         preview = self._make_preview()
         splitter = QSplitter(Qt.Orientation.Horizontal, widget)
-        splitter.addWidget(self.tabs)
         splitter.addWidget(preview)
-        splitter.setSizes([450, 1100])
+        splitter.addWidget(self.tabs)
+        splitter.setSizes([1100, 450])
         layout.addWidget(splitter, 1)
         self.status = hp.make_label(
             widget, "Add images to begin. Display contrast never changes exported values.", wrap=True

@@ -446,9 +446,9 @@ class ImageValidationWindow(Window):
         result_layout.addWidget(self.result_view.widget)
         self.view_stack.addWidget(result_panel)
         splitter = QSplitter(Qt.Orientation.Horizontal, widget)
-        splitter.addWidget(self.tabs)
         splitter.addWidget(self.view_stack)
-        splitter.setSizes([550, 1000])
+        splitter.addWidget(self.tabs)
+        splitter.setSizes([1000, 550])
         layout.addWidget(splitter, 1)
         # self.status = self._message_label(
         #     widget, "Load aligned images or import a registration, add evidence, then analyze."
