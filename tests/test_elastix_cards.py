@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+from threading import get_ident
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,9 +13,10 @@ import qtextra.helpers as hp
 import tifffile
 from image2image_reg.models import Preprocessing
 from image2image_reg.workflows.elastix import ElastixReg
+from pytestqt.qtbot import QtBot
 from qtpy.QtWidgets import QWidget
 
-from image2image.qt._wsi._list import PALETTE_SIZE, QtModalityList, get_next_color
+from image2image.qt._wsi._list import PALETTE_SIZE, QtModalityItem, QtModalityList, get_next_color
 from image2image.qt.dialog_elastix import ImageElastixPlugin
 
 
@@ -156,6 +158,10 @@ class _Wrapper:
     def get_reader_for_path(self, path: Path) -> _Reader:
         return next(reader for reader in self.readers if reader.path == Path(path))
 
+    def get_key_for_path(self, path: Path) -> list[str]:
+        """Return keys for the given path."""
+        return [reader.key for reader in self.readers if reader.path == Path(path)]
+
 
 @pytest.fixture
 def plugin(qtbot) -> ImageElastixPlugin:
@@ -172,7 +178,7 @@ def _load(plugin, monkeypatch, tmp_path, names: list[str], clean_names: list[str
     clean_names = clean_names or names
     readers = [_Reader(_write_image(tmp_path / name / "image.tiff"), clean) for name, clean in zip(names, clean_names, strict=False)]
     wrapper = _Wrapper(readers)
-    monkeypatch.setattr(type(plugin.data_model), "get_wrapper", lambda *_args, **_kwargs: wrapper)
+    plugin.data_model.wrapper = wrapper
     monkeypatch.setattr(
         "image2image.qt.dialog_elastix.guess_preprocessing", lambda _reader: Preprocessing.fluorescence()
     )
@@ -192,22 +198,35 @@ def test_duplicate_image_names_get_unique_cards(plugin, monkeypatch, tmp_path) -
     assert len(plugin.modality_list.widgets) == 3
 
 
-def test_spatial_preview_adds_layer_with_current_hash(qtbot, plugin, monkeypatch, tmp_path) -> None:
-    """Spatial preview works without an existing layer and records the previewed settings."""
+@pytest.mark.parametrize("signal_name", ["evt_preview_preprocessing", "evt_preview_transform_preprocessing"])
+def test_preview_adds_layer_with_current_hash(
+    qtbot: QtBot, plugin: ImageElastixPlugin, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signal_name: str
+) -> None:
+    """Both preview signals hash the applied settings and let the raw image be shown again."""
+    monkeypatch.setattr(QtModalityItem, "_on_show_image", lambda _self: None)
     _load(plugin, monkeypatch, tmp_path, ["image"])
-    _wait_for_images(qtbot, plugin)
+    plugin.setup_events()
     modality = plugin.registration_model.modalities["image"]
-    plugin.view.remove_layer("image")
+    card = plugin.modality_list.get_widget_for_modality(modality)
+    signal = getattr(card, signal_name)
+    with hp.qt_signals_blocked(plugin.use_preview_check):
+        plugin.use_preview_check.setChecked(False)
 
-    plugin.on_preview(modality, modality.preprocessing)
+    signal.emit(modality, modality.preprocessing)
     _wait_for_images(qtbot, plugin)
     layer = plugin.view.get_layer("image")
-    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, modality.preprocessing)
+    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, preview=True)
 
     rotated = modality.preprocessing.model_copy(update={"rotate_counter_clockwise": 90})
-    plugin.on_preview(modality, rotated)
+    signal.emit(modality, rotated)
     _wait_for_images(qtbot, plugin)
-    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, rotated)
+    layer = plugin.view.get_layer("image")
+    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, rotated, preview=True)
+
+    plugin.on_show_modality(modality)
+    _wait_for_images(qtbot, plugin)
+    layer = plugin.view.get_layer("image")
+    assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, preview=False)
 
 
 def test_newer_preview_supersedes_pending_one(qtbot, plugin, monkeypatch, tmp_path) -> None:
@@ -253,6 +272,38 @@ def test_show_without_preview_skips_thumbnail(qtbot, plugin, monkeypatch, tmp_pa
     assert not calls
     layer = plugin.view.get_layer("image")
     assert layer.metadata["preview_hash"] == plugin._get_preprocessing_hash(modality, preview=False)
+
+
+def test_show_reuses_loaded_reader_and_reads_off_gui_thread(
+    qtbot: QtBot, plugin: ImageElastixPlugin, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Showing an image bypasses project path reconciliation and reads in a worker thread."""
+    monkeypatch.setattr(QtModalityItem, "_on_show_image", lambda _self: None)
+    wrapper = _load(plugin, monkeypatch, tmp_path, ["image"])
+    modality = plugin.registration_model.modalities["image"]
+    reader = wrapper.readers[0]
+    gui_thread = get_ident()
+    reads: list[int] = []
+    get_channel = reader.get_channel
+
+    def read(index: int, pyramid: int, split_rgb: bool | None = None) -> np.ndarray:
+        reads.append(get_ident())
+        return get_channel(index, pyramid, split_rgb)
+
+    def fail_if_loading_paths(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Showing a loaded modality should not call get_wrapper")
+
+    monkeypatch.setattr(type(plugin.data_model), "get_wrapper", fail_if_loading_paths)
+    monkeypatch.setattr(reader, "get_channel", read)
+    with hp.qt_signals_blocked(plugin.use_preview_check):
+        plugin.use_preview_check.setChecked(False)
+
+    plugin.on_show_modality(modality)
+    _wait_for_images(qtbot, plugin)
+
+    assert len(reads) == 1
+    assert reads[0] != gui_thread
+    assert plugin.view.get_layer("image") is not None
 
 
 def test_show_rgb_without_preview(qtbot, plugin, monkeypatch, tmp_path) -> None:

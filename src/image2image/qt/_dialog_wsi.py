@@ -193,7 +193,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         if preprocessing is None:
             preprocessing = modality.preprocessing
         pyramid = self._get_pyramid()
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing, pyramid=pyramid)
+        preprocessing_hash = self._get_preprocessing_hash(
+            modality, preprocessing, preview=preprocessing is not None, pyramid=pyramid
+        )
         self._show_image(modality, preprocessing, preprocessing_hash, pyramid)
 
     def _cancel_image_job(self, modality: Modality) -> None:
@@ -242,7 +244,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             Replace the existing layer instead of updating it.
         """
         self._cancel_image_job(modality)
-        wrapper = self.data_model.get_wrapper()
+        # Dataset loading has already populated the wrapper. Reuse it without rescanning project paths.
+        wrapper = self.data_model.wrapper
         if not wrapper:
             return
         reader = wrapper.get_reader_for_path(modality.path)
