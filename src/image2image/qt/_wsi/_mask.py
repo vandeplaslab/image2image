@@ -22,7 +22,7 @@ from qtpy.QtWidgets import QLayout
 from superqt.utils import qthrottled
 
 from image2image.utils.utilities import (
-    copy_layer_spatial_calibration,
+    MICROMETER_UNITS,
     init_shapes_layer,
     open_docs,
     replace_shapes_layer_controls,
@@ -138,7 +138,7 @@ class ShapesDialog(QtFramelessTool):
 
     @property
     def mask_layer(self) -> Shapes:
-        """Crop layer."""
+        """Return the shapes layer with vertices in canvas micrometers."""
         if self.MASK_NAME not in self.view.layers:
             layer = self.view.viewer.add_shapes(
                 None,
@@ -147,14 +147,12 @@ class ShapesDialog(QtFramelessTool):
                 face_color="green",
                 edge_color="white",
                 opacity=0.5,
+                units=MICROMETER_UNITS,
             )
             visual = self.view.widget.canvas.layer_to_visual[layer]
             init_shapes_layer(layer, visual)
             connect(self.mask_layer.events.set_data, self.on_update_crop_from_canvas, state=True)
         layer = self.view.layers[self.MASK_NAME]
-        image_layers = self.view.get_layers_of_type(Image)
-        if image_layers:
-            copy_layer_spatial_calibration(layer, image_layers[0])
         if hasattr(self, "layer_controls"):
             controls = replace_shapes_layer_controls(self.layer_controls, layer)
             if controls is not self.layer_controls:
@@ -258,7 +256,7 @@ class ShapesDialog(QtFramelessTool):
         super().hide()
 
     def _transform_from_preprocessing(self, modality: Modality) -> list | None:
-        """Transform data from stored data (which is stored in the micron units."""
+        """Convert stored masks and crops to canvas micrometers."""
         wrapper = self._parent.data_model.get_wrapper()
         reader = wrapper.get_reader_for_path(modality.path)
         polygon = getattr(modality.preprocessing, f"{self.MASK_OR_CROP}_polygon")
@@ -288,10 +286,7 @@ class ShapesDialog(QtFramelessTool):
     def _transform_to_preprocessing(
         self, modality: Modality, as_px: bool = True
     ) -> tuple[np.ndarray | None, tuple[int] | None]:
-        """Transform data from napari layer to preprocessing data.
-
-        Values are stored in the micron units and returned in pixel units.
-        """
+        """Convert canvas micrometers to the preprocessing coordinate system."""
         wrapper = self._parent.data_model.get_wrapper()
         reader = wrapper.get_reader_for_path(modality.path)
         # _, inv_affine = get_affine(reader, modality.preprocessing)
