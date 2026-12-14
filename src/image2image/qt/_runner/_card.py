@@ -84,7 +84,7 @@ class QtRunnerProjectCard(QFrame):
         )
         self.network_btn = hp.make_qta_btn(
             self,
-            "network",
+            "graph",
             tooltip="Show the Elastix registration network."
             if project.kind == "elastix"
             else "Registration network preview is currently available for Elastix projects.",
@@ -101,10 +101,12 @@ class QtRunnerProjectCard(QFrame):
             size_preset="normal",
         )
 
-        self.validate_btn = hp.make_btn(
+        self.validate_btn = hp.make_qta_btn(
             self,
-            "Validate...",
+            "measure",
+            tooltip="Validate...",
             func=lambda: self.evt_validate.emit(self.project.project_dir),
+            size_preset="normal",
         )
 
         self.review_toggle = hp.make_toggle(
@@ -120,7 +122,7 @@ class QtRunnerProjectCard(QFrame):
             "edit",
             tooltip=f"Open this bad project in the {edit_app_name} app for edits.",
             func=lambda: self.evt_edit.emit(self.project.project_dir),
-            disabled=self.review_state != "bad",
+            # disabled=self.review_state != "bad",
             size_preset="normal",
         )
         self.remove_btn = hp.make_qta_btn(
@@ -281,7 +283,7 @@ class QtRunnerProjectCard(QFrame):
             and not is_queued
             and (self.project.project_dir / "registered-project.config.json").is_file()
         )
-        hp.disable_widgets(self.edit_btn, disabled=self.review_state != "bad")
+        # hp.disable_widgets(self.edit_btn, disabled=self.review_state != "bad")
         hp.disable_widgets(self.remove_btn, disabled=is_running)
         self.review_toggle.value = self._review_text()
 
