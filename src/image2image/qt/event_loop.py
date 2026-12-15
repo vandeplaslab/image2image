@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import sys
 import typing as ty
-from inspect import signature
 
 from qtpy.QtCore import QEvent, Qt
 from qtpy.QtGui import QAction
@@ -66,12 +65,7 @@ class _MacApplication(QApplication):
 
             self._confirming_quit = True
             try:
-                if "hide_do_not_ask" in signature(QtConfirmCloseDialog.__init__).parameters:
-                    dialog = QtConfirmCloseDialog(self.activeWindow(), hide_do_not_ask=True)
-                else:
-                    # qtextra 0.4.1 exposes the checkbox but lacks the constructor option.
-                    dialog = QtConfirmCloseDialog(self.activeWindow())
-                    dialog.do_not_ask.hide()
+                dialog = QtConfirmCloseDialog(self.activeWindow(), hide_do_not_ask=True)
                 answer = dialog.exec()
             finally:
                 self._confirming_quit = False
