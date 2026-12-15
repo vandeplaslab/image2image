@@ -43,6 +43,7 @@ from image2image.qt._runner.utilities import (
     project_matches_filters,
     write_review_state,
 )
+from image2image.qt.event_loop import add_quit_action
 
 if ty.TYPE_CHECKING:
     pass
@@ -822,7 +823,7 @@ class ImageRunnerWindow(Window):
         hp.make_menu_item(self, "Queue all", menu=menu_file, func=self.on_queue_all_projects, icon="queue")
         hp.make_menu_item(self, "Start queue", menu=menu_file, func=self.on_start_queue, icon="run")
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         self.menubar = QMenuBar(self)
         self.menubar.addAction(menu_file.menuAction())

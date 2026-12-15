@@ -29,6 +29,7 @@ from superqt.utils import create_worker
 from image2image.config import SingleAppConfig
 from image2image.models.illumination import CorrectionOutcome, CorrectionRecipe, IlluminationSource
 from image2image.qt._dialog_base import Window
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.illumination import (
     CorrectionPreview,
     convert_intensity,
@@ -129,7 +130,7 @@ class ImageIlluminationWindow(Window):
         self.add_action = hp.make_menu_item(self, "Add images...", "Ctrl+I", menu=menu, func=self.choose_images)
         self.load_action = hp.make_menu_item(self, "Load recipe...", menu=menu, func=self.choose_recipe)
         self.save_action = hp.make_menu_item(self, "Save recipe...", menu=menu, func=self.choose_save_recipe)
-        hp.make_menu_item(self, "Quit", menu=menu, func=self.close)
+        add_quit_action(self, menu)
         menubar = QMenuBar(self)
         for item in (menu, self._make_apps_menu(), self._make_tools_menu(), self._make_help_menu()):
             menubar.addMenu(item)

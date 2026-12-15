@@ -17,6 +17,7 @@ from qtpy.QtWidgets import QDialog, QLabel, QMenuBar, QTableWidget
 from superqt import ensure_main_thread
 
 from image2image.qt._dialog_base import Window
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import MICROMETER_UNITS
 
 if ty.TYPE_CHECKING:
@@ -182,7 +183,7 @@ class SingleViewerMixin(Window, SingleViewerPluginMixin):
             func=self._image_widget.on_close_dataset,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # set actions
         self.menubar = QMenuBar(self)

@@ -37,6 +37,7 @@ from image2image.models.data import DataModel
 from image2image.models.transformation import Transformation
 from image2image.qt._dialog_base import BasePluginMixin, Window
 from image2image.qt._dialogs._select import FixedWidget, MovingWidget
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import (
     PIXEL_UNITS,
     _get_text_data,
@@ -1590,7 +1591,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             menu=menu_file,
             func=self._moving_widget.on_select_dataset,
         )
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # Tools menu
         menu_tools = self._make_tools_menu()
@@ -2125,7 +2126,7 @@ class ImageRegistrationWindow(Window):
             func=self.plugin.on_save_to_project,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # Tools menu
         menu_tools = self._make_tools_menu()

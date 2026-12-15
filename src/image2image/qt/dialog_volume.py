@@ -28,6 +28,7 @@ from image2image.config import SingleAppConfig
 from image2image.enums import ALLOWED_IMAGE_FORMATS_MICROSCOPY_ONLY
 from image2image.models.volume import MissingChannelPolicy, VolumeChannel, VolumeExportPlan, VolumeSlide
 from image2image.qt._dialog_base import Window
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.volume import (
     build_volume_plan,
     detect_slide_number,
@@ -172,7 +173,7 @@ class ImageVolumeWindow(Window):
         layout.addLayout(hp.make_h_layout(self.export_btn, self.cancel_btn))
         menu = hp.make_menu(self, "File")
         self.add_action = hp.make_menu_item(self, "Add images...", "Ctrl+I", menu=menu, func=self.choose_images)
-        hp.make_menu_item(self, "Quit", menu=menu, func=self.close)
+        add_quit_action(self, menu)
         menubar = cast(QMenuBar, self.menuBar())
         menubar.addMenu(menu)
         menubar.addMenu(self._make_apps_menu())
