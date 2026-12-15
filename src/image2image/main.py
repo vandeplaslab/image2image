@@ -21,6 +21,8 @@ AvailableTools = ty.Literal[
     "annotate",
     "launcher",
     "register",
+    "registration",
+    "fiducials",
     "viewer",
     "crop",
     "fusion",
@@ -78,6 +80,9 @@ def run(
     **kwargs: ty.Any,
 ) -> None:
     """Execute command."""
+    if tool in ("registration", "fiducials"):
+        tool = "register"
+
     # disable some annoying warnings from napari
     import warnings
 

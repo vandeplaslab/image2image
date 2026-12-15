@@ -10,7 +10,7 @@ For instance, you have the following images:
 * postIMS AF
 * CODEX or Xenium data
 
-Normally you would co-register your H&E, preIMS and postIMS AF together but for some reason you didn't, but you still wanted to overlay them. In this case, you would perform manual registration using the [register](register.md) app which produces the `i2r.json` configuration file.
+Normally you would co-register your H&E, preIMS and postIMS AF together but for some reason you didn't, but you still wanted to overlay them. In this case, you would perform manual registration using the [Fiducials App](register.md) which produces the `i2r.json` configuration file.
 
 <figure markdown>
   ![dialog-viewer](../assets/viewer/app.jpg){ width=600px; }
@@ -72,7 +72,7 @@ The window shows a unified way of selecting which datasets and channels should b
 
 As implied above, you might have images that need to be transformed to a common coordinate system. Often, when we work with multiple imaging modalities, we don't export all images to the 
 same coordinate system. For instance, you might have a histology image (H&E or PAS stain), and an IMS image which is often of much lower resolution and much smaller in size.
-In such cases, we would manually (or otherwise) register the images together and save the transformation information the `i2r.json` or `i2r.toml` file using the [register](register.md) app.
+In such cases, we would manually (or otherwise) register the images together and save the transformation information the `i2r.json` or `i2r.toml` file using the [Fiducials App](register.md).
 
 Then, when you want to display those different images together in the [viewer](viewer.md) app, you would need to apply the transformation to the images that are not in the common coordinate system.
 

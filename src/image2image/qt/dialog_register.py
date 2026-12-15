@@ -26,7 +26,7 @@ from qtextra.widgets.qt_toolbar_mini import QtMiniToolbar
 from qtextraplot._napari.image.wrapper import NapariImageView
 from qtpy.QtCore import Qt, Signal  # type: ignore[attr-defined]
 from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMenuBar, QSizePolicy, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMenuBar, QSizePolicy, QSplitter, QVBoxLayout, QWidget
 from superqt.utils import ensure_main_thread, qdebounced
 
 import image2image.constants as C
@@ -1373,11 +1373,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def _setup_ui(self) -> None:
         """Create panel."""
         self._setup_statusbar_widgets()
-        view_layout = self._make_image_layout()
+        view_widget = QWidget()
+        view_widget.setLayout(self._make_image_layout())
 
         side_widget = QWidget()
-        side_widget.setMinimumWidth(400)
-        side_widget.setMaximumWidth(400)
 
         self.import_project_btn = hp.make_btn(
             side_widget,
@@ -1520,16 +1519,13 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         side_layout.addRow(self.transform_info)
         side_layout.addRow(hp.make_spacer_widget())
 
-        layout = QHBoxLayout()
-        layout.setSpacing(1)
-        layout.addLayout(view_layout, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(layout, stretch=True)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(view_widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
+        hp.make_h_layout(splitter, parent=self, margin=0)
 
     def on_close(self, force: bool = False) -> None:
         """Close project and clear all data."""
@@ -2077,7 +2073,7 @@ class ImageRegistrationWindow(Window):
         self.CONFIG: RegisterConfig = get_register_config()
         super().__init__(
             parent,
-            f"image2image: Registration app (v{__version__})",
+            f"image2image: Fiducials App (v{__version__})",
             delay_events=True,
             run_check_version=run_check_version,
         )

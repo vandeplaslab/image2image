@@ -1,9 +1,11 @@
-# Registration App
+# Fiducials App
 
 This is a simple image registration tool that can be used instead of napari-imsmicrolink.
 
 You should use the napari-wsireg app for automatically registering your microscopy images together, but you can use
-image2registration to co-register your IMS data with the postIMS-AF.
+the Fiducials App to co-register your IMS data with the postIMS-AF.
+
+Launch it with `i2i --tool fiducials`, `i2i --tool registration`, or the existing `i2register` command.
 
 This app defines the `Fixed` and `Moving` modalities. As the names suggest, the `Fixed` modality should normally represent the microscopy modality to which you want to co-register your IMS data. Consequently, the `Moving` modality is the IMS dataset.
 
@@ -29,11 +31,11 @@ You can overlay any of the  `moving` images on the `fixed` image by selecting an
 </figure>
 
 !!! note "Prediction"
-    The registration app only requires **4** points to estimate transformation matrix. Once four points have been added to **both** views, it will start to `predict` where points **might** be. For instance, if you add a new point in the `Fixed` viewer, it will automatically place a point in the `Moving` viewer. You can then take a look if you are happy with the position and move it to where it **should** be. The more points you have, the better the predicted transformation will be.
+    The Fiducials App only requires **4** points to estimate transformation matrix. Once four points have been added to **both** views, it will start to `predict` where points **might** be. For instance, if you add a new point in the `Fixed` viewer, it will automatically place a point in the `Moving` viewer. You can then take a look if you are happy with the position and move it to where it **should** be. The more points you have, the better the predicted transformation will be.
 
 
 !!! note "Compatibility with `napari-imsmicrolink`"
-    If you have previous `napari-imsmicrolink` registrations, you can load them into `image2register` by clicking on the `Import project` button. The output of the `napari-imsmicrolink` plugin contains information about what images were used, the pixel size and fiducial markers but it is not guaranteed to work with `image2register` app. The reason for this is that `napari-imsmicrolink` permits users to rotate and pad their images, however, this information is not retained in the configuration file so we cannot automatically determine this.
+    If you have previous `napari-imsmicrolink` registrations, you can load them into the Fiducials App by clicking on the `Import project` button. The output of the `napari-imsmicrolink` plugin contains information about what images were used, the pixel size and fiducial markers but it is not guaranteed to work with the Fiducials App. The reason for this is that `napari-imsmicrolink` permits users to rotate and pad their images, however, this information is not retained in the configuration file so we cannot automatically determine this.
 
 ### Automatic fiducial marker generation
 

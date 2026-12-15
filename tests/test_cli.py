@@ -45,6 +45,8 @@ def test_cli_io():
     [
         ("elastix", ".config.json"),
         ("register", ".i2r.json"),
+        ("registration", ".i2r.json"),
+        ("fiducials", ".i2r.json"),
         ("serial", ".i2wsiprep.json"),
     ],
 )

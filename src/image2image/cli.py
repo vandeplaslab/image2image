@@ -18,6 +18,8 @@ AVAILABLE_TOOLS = [
     "annotate",
     "launcher",
     "register",
+    "registration",
+    "fiducials",
     "viewer",
     "crop",
     "elastix",
@@ -85,7 +87,7 @@ def _cli_setup(
     "-p",
     "--project_dir",
     help="Path to an Elastix/Valis project directory or config file, or a Fiducials project file"
-    " (for 'elastix', 'valis', 'register', 'validate', 'serial', or 'annotate' tool).",
+    " (for 'elastix', 'valis', 'fiducials', 'validate', 'serial', or 'annotate' tool).",
     type=click.Path(exists=True, resolve_path=True, file_okay=True, dir_okay=True),
     show_default=True,
 )
@@ -146,7 +148,7 @@ def cli(
     launcher - opens a dialog where you can launch any of the tools.
     annotate - edits tissue classes, polygons and label objects with reviewed AI predictions
     viewer - opens a dialog where you can view images, shapes and points data
-    register - opens a dialog where you can co-register images using affine transformation
+    fiducials (aliases: registration, register) - manually align images using fiducial markers
     crop - opens a dialog where you can crop (and mask) images
     elastix - opens a dialog where you can co-register whole slide images using i2reg-elastix
     valis - opens a dialog where you can co-register whole-slide images using i2reg-valis
@@ -481,7 +483,7 @@ def cli_convert(verbosity: float, no_color: bool) -> None:
     " information.",
 )
 def cli_register(verbosity: float, no_color: bool) -> None:
-    """Launch image2image Viewer app."""
+    """Launch the Fiducials App."""
     from image2image.main import run
 
     level = _cli_setup(verbosity, no_color)

@@ -30,8 +30,8 @@ REGISTRATION_PATH_HELP = (
 )
 
 # to add apps: volume viewer, sync viewer,
-REGISTER_TEXT = "Co-register your microscopy and imaging mass spectrometry data."
-VIEWER_TEXT = "Overlay your microscopy and imaging mass spectrometry data."
+REGISTER_TEXT = "Co-register your imaging modalities using fiducial markers."
+VIEWER_TEXT = "Overlay your imaging modalities."
 CROP_TEXT = "Crop your microscopy data to reduce it's size (handy for Image Fusion)."
 CONVERT_TEXT = "Convert multi-scene CZI images or other formats to OME-TIFF."
 MERGE_TEXT = "Merge multiple OME-TIFF images into a single file."

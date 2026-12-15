@@ -222,7 +222,7 @@ def discover_validation_candidates(
         fixed_paths = config.get("fixed_paths", config.get("micro_paths"))
         moving_paths = config.get("moving_paths", config.get("ims_paths"))
         if not fixed_paths or not moving_paths:
-            raise ValueError("Registration has no image references. Export it with the current Register app.")
+            raise ValueError("Registration has no image references. Export it with the current Fiducials App.")
         # A matrix has one native source/target grid. Multi-image projects require explicit selection in Register.
         if len(fixed_paths) != 1 or len(moving_paths) != 1:
             raise ValueError("Export one fixed/moving image pair from Register before validation.")

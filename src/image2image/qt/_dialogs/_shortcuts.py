@@ -30,7 +30,7 @@ class ShortcutsDialog(QtFramelessTool):
 class RegisterShortcutsDialog(ShortcutsDialog):
     """Provide shortcuts information."""
 
-    TITLE = "Registration App Shortcuts"
+    TITLE = "Fiducials App Shortcuts"
     SHORTCUTS = """
     <br><b>F1</b> - Open documentation in the browser.
     <br>

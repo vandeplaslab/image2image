@@ -102,7 +102,7 @@ class Launcher(QtDialog):
             hp.make_h_layout(
                 _make_tile(
                     self,
-                    "Registration<br>App",
+                    "Fiducials<br>App",
                     constants.REGISTER_TEXT,
                     "register",
                     partial(self.on_open_app, Window.on_open_register),

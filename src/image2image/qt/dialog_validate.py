@@ -571,7 +571,7 @@ class ImageValidationWindow(Window):
                     widget,
                     "Add fiducial registration (.i2r)...",
                     func=self.choose_register,
-                    tooltip="Add a landmark registration saved by the Register app.",
+                    tooltip="Add a landmark registration saved by the Fiducials App.",
                 ),
                 hp.make_btn(
                     widget,

@@ -13,7 +13,8 @@ from qtextra.config import THEMES
 from qtextra.queue.popup import QUEUE
 from qtextra.queue.task import Task
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QSizePolicy, QWidget
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QSizePolicy, QSplitter, QWidget
 
 from image2image import __version__
 from image2image.config import get_elastix_config
@@ -504,8 +505,6 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         )
 
         side_widget = QWidget()
-        side_widget.setMinimumWidth(420)
-        side_widget.setMaximumWidth(500)
         side_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         self.modality_list = QtModalityList(self)
@@ -573,10 +572,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             hp.make_h_layout(self.save_btn, self.viewer_btn, self.close_btn, self.run_btn, stretch_id=(3,), spacing=2)
         )
 
-        layout = hp.make_h_layout(parent=self, spacing=0, margin=0)
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 420])
+        hp.make_h_layout(splitter, parent=self, margin=0)
 
     def on_validate_registrations(self, is_valid: bool, errors: list[str]) -> None:
         """Update registration paths."""

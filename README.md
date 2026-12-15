@@ -35,7 +35,7 @@ move from inspection to registration to export without changing tools.
 | Application | Use it for | Launch command |
 | --- | --- | --- |
 | Viewer | Overlay images, channels, masks, points, and transformations | `i2viewer` |
-| Register | Manually align two images with fiducial markers | `i2register` |
+| Fiducials App | Manually align two images with fiducial markers | `i2i --tool fiducials` or `i2register` |
 | Elastix | Register whole-slide images with Elastix workflows | `i2elastix` |
 | Valis | Register whole-slide images with Valis workflows | `image2image -t valis` |
 | Runner | Queue and review multiple registration projects | `i2runner` |
@@ -75,14 +75,14 @@ For packaged application builds and release notes, see the
 
 <p align="center">
   <img src="docs/assets/viewer/app.jpg" alt="The image2image viewer" width="390">
-  <img src="docs/assets/register/app.jpg" alt="The image2image registration app" width="390">
+  <img src="docs/assets/register/app.jpg" alt="The image2image Fiducials App" width="390">
 </p>
 
 ## Documentation
 
 - [Documentation home](docs/index.md)
 - [Viewer guide](docs/apps/viewer.md)
-- [Registration guide](docs/apps/register.md)
+- [Fiducials App guide](docs/apps/register.md)
 - [Elastix guide](docs/apps/elastix.md)
 - [Valis guide](docs/apps/valis.md)
 - [Utility apps](docs/apps/convert.md)

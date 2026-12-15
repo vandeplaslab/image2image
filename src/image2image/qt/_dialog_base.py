@@ -457,7 +457,7 @@ class BasePluginMixin(ImageViewMixin):
         menu_apps.addSection("Viewers")
         hp.make_menu_item(self, "Open Viewer App", menu=menu_apps, func=self.on_open_viewer, icon="viewer")
         menu_apps.addSection("Register")
-        hp.make_menu_item(self, "Open Register App", menu=menu_apps, func=self.on_open_register, icon="register")
+        hp.make_menu_item(self, "Open Fiducials App", menu=menu_apps, func=self.on_open_register, icon="register")
         hp.make_menu_item(self, "Open Elastix App", menu=menu_apps, func=self.on_open_elastix, icon="elastix")
         hp.make_menu_item(self, "Open Valis App", menu=menu_apps, func=self.on_open_valis, icon="valis")
         hp.make_menu_item(self, "Open Elastix/Valis Runner", menu=menu_apps, func=self.on_open_runner, icon="queue")
@@ -593,7 +593,7 @@ class BasePluginMixin(ImageViewMixin):
 
     @staticmethod
     def on_open_register(*args: str) -> None:
-        """Open register application."""
+        """Open the Fiducials App."""
         create_new_window("register", *args)
 
     @staticmethod

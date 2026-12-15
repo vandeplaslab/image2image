@@ -82,7 +82,7 @@ nav:
     # - Sync app (not available yet): apps/na.md
     # - Volume app (not available yet): apps/na.md
   - Registration apps: 
-    - Register app: apps/register.md
+    - Fiducials App: apps/register.md
     - Validate app: apps/validate.md
     - Elastix app: apps/elastix.md
     - Serial Sections app: apps/serial.md

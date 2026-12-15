@@ -58,7 +58,7 @@ update_icon_mapping(
         # app icons
         "viewer": "fa5.eye",
         "elastix": "fa5.images",
-        "register": "fa5s.layer-group",
+        "register": "ei.map-marker-alt",
         "convert": "fa5s.arrow-alt-circle-right",
         "sync": "fa5s.sync-alt",
         "crop": "fa5s.crop-alt",

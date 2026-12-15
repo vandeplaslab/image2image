@@ -3,6 +3,9 @@
 from pathlib import Path
 
 import pytest
+from pytestqt.qtbot import QtBot
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QSplitter
 
 from image2image.qt.dialog_convert import ImageConvertWindow
 from image2image.qt.dialog_crop import ImageCropWindow
@@ -42,7 +45,7 @@ def test_window_register(qtbot) -> None:
     """Test ImageRegistrationWindow."""
     window = ImageRegistrationWindow(None)
     qtbot.addWidget(window)
-    assert isinstance(window, ImageRegistrationWindow), "Window is not an instance of ImageRegistrationWindow."
+    assert "Fiducials App" in window.windowTitle()
 
 
 def test_window_register_loads_project(
@@ -65,6 +68,36 @@ def test_window_elastix(qtbot) -> None:
     window = ImageElastixWindow(None)
     qtbot.addWidget(window)
     assert isinstance(window, ImageElastixWindow), "Window is not an instance of ImageElastixWindow."
+
+
+@pytest.mark.parametrize(
+    "window_class", [ImageViewerWindow, ImageElastixWindow, ImageCropWindow, ImageRegistrationWindow]
+)
+def test_viewer_settings_splitter(
+    qtbot: QtBot, window_class: type[ImageViewerWindow | ImageElastixWindow | ImageCropWindow | ImageRegistrationWindow]
+) -> None:
+    """Moving the divider gives the settings pane space from the viewer."""
+    window = window_class(None, run_check_version=False)
+    qtbot.addWidget(window)
+    splitter = window.findChild(QSplitter)
+    assert isinstance(splitter, QSplitter)
+    assert splitter.orientation() == Qt.Orientation.Horizontal
+    assert splitter.count() == 2
+    if isinstance(window, ImageRegistrationWindow):
+        assert splitter.widget(0).isAncestorOf(window.view_fixed.widget)
+        assert splitter.widget(0).isAncestorOf(window.view_moving.widget)
+        assert splitter.widget(1).isAncestorOf(window.plugin._fixed_widget)
+        assert splitter.widget(1).isAncestorOf(window.plugin._moving_widget)
+    else:
+        assert splitter.widget(0) is window.view.widget
+        assert splitter.widget(1).isAncestorOf(window._image_widget)
+
+    splitter.resize(1600, 800)
+    splitter.setSizes([1000, 600])
+    viewer_width, settings_width = splitter.sizes()
+    splitter.moveSplitter(viewer_width - 100, 1)
+
+    assert splitter.sizes() == [viewer_width - 100, settings_width + 100]
 
 
 def test_window_valis(qtbot) -> None:
