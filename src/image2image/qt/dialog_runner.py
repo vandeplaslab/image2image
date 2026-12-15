@@ -28,7 +28,7 @@ import image2image.qt.helpers as ih
 from image2image import __version__
 from image2image.config import STATE, RunnerConfig, get_runner_config
 from image2image.qt._dialog_base import Window
-from image2image.qt._runner._card import QtRunnerProjectCard
+from image2image.qt._runner._card import QUEUED_STATUSES, QtRunnerProjectCard
 from image2image.qt._runner._constants import (
     PROJECT_FILE_FILTER,
     REVIEW_STATE_FILTER,
@@ -67,7 +67,6 @@ class ImageRunnerWindow(Window):
         self.cards: dict[Path, QtRunnerProjectCard] = {}
         self.task_to_project: dict[str, Path] = {}
         self._dialogs: list[QWidget] = []
-        self.queue_popup: QueuePopup | None = None
         QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(
             parent,
@@ -117,7 +116,9 @@ class ImageRunnerWindow(Window):
     def on_drop_projects(self, event: QDropEvent) -> None:
         """Load projects from a drag-and-drop event."""
         paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
-        self.on_add_project_paths(paths)
+        if paths:
+            event.acceptProposedAction()
+            self.on_add_project_paths(paths)
 
     def on_add_project_paths(self, paths: list[Path]) -> None:
         """Load registration projects from paths."""
@@ -130,7 +131,7 @@ class ImageRunnerWindow(Window):
                 hp.toast(self, "Load failed", f"Could not load {hp.hyper(path)}.", icon="error", position="top_left")
                 continue
             if project.project_dir in self.projects:
-                self._update_project_status(project.project_dir, "Already loaded")
+                logger.debug(f"Registration project is already loaded: {project.project_dir}")
                 continue
             self.projects[project.project_dir] = project
             self._add_project_card(project)
@@ -156,8 +157,19 @@ class ImageRunnerWindow(Window):
         if not QUEUE.pending_queue:
             hp.toast(self, "Queue empty", "There are no pending tasks to start.", icon="warning", position="top_left")
             return
-        QUEUE.run_queued()
+        self._start_next_queued_task()
         self._refresh_progress_report()
+
+    @staticmethod
+    def _start_next_queued_task() -> None:
+        """Dispatch the next task when the queue has a free slot."""
+        # A worker reserves a slot before QProcess emits started and updates running_queue.
+        starting = any(
+            worker.master_started and task_id not in QUEUE.running_queue
+            for task_id, worker in QUEUE.active_tasks.items()
+        )
+        if not starting:
+            QUEUE.run_queued()
 
     def on_show_project_images(self, path: Path) -> None:
         """Show the image list for a loaded project."""
@@ -278,7 +290,10 @@ class ImageRunnerWindow(Window):
             return
         queued = 0
         ih.warn_if_uint8(self)
+        active_paths = {self._project_path_from_task(worker.task) for worker in QUEUE.active_tasks.values()}
         for path in paths:
+            if path in active_paths:
+                continue
             project = self.projects.get(path)
             if project is None:
                 logger.warning(f"Could not find loaded registration project for {path}")
@@ -286,17 +301,18 @@ class ImageRunnerWindow(Window):
             if not self._validate_project(project):
                 continue
             task = self._make_registration_task(project)
-            self.task_to_project[task.task_id] = path
-            if QUEUE.is_queued(task.task_id):
-                self._update_project_status(path, "Already queued", "This valid project is already in the queue.")
-                continue
-            if QUEUE.is_finished(task.task_id) and self.queue_popup is not None:
-                self.queue_popup.queue_list.on_remove_task(task.task_id)
+            if QUEUE.is_finished(task.task_id):
+                QUEUE.remove_task(task.task_id)
                 logger.info(f"Removed finished task {task.task_id}.")
-            QUEUE.add_task(task, add_delayed=True)
-            self._update_project_status(path, "Queued", "Project validated and queued. Press 'Start queue' to run.")
-            queued += 1
+            self.task_to_project[task.task_id] = path
+            if QUEUE.add_task(task, add_delayed=True) is not None:
+                active_paths.add(path)
+                queued += 1
+            else:
+                self.task_to_project.pop(task.task_id, None)
         if queued:
+            if QUEUE.is_running():
+                self._start_next_queued_task()
             hp.toast(self, "Queued projects", f"Added {queued} registration project(s) to the queue.", icon="success")
         self._refresh_progress_report()
 
@@ -368,6 +384,23 @@ class ImageRunnerWindow(Window):
                 icon="warning",
                 position="top_left",
             )
+
+    def on_clear_queue(self) -> None:
+        """Clear pending jobs and queue history while keeping running jobs visible."""
+        if not hp.confirm(
+            self.queue_popup,
+            "Clear pending jobs and queue history? Running jobs will continue.",
+            "Clear queue...",
+        ):
+            return
+
+        for task_id in {*QUEUE.pending_queue, *QUEUE.finished_queue}:
+            worker = QUEUE.active_tasks.get(task_id)
+            if task_id in QUEUE.running_queue or (worker is not None and worker.master_started):
+                continue
+            # Discard a pending worker before emitting removal so cancelling it cannot start another job.
+            QUEUE.remove(task_id)
+            QUEUE.remove_task(task_id)
 
     def on_remove_project(self, path: Path) -> None:
         """Unload one project card, retaining all registration files on disk."""
@@ -456,7 +489,7 @@ class ImageRunnerWindow(Window):
     def on_task_removed(self, task_id: str) -> None:
         """Update project state when a task is removed from the queue."""
         path = self.task_to_project.pop(task_id, None)
-        if path:
+        if path is not None and path in self.cards and self.cards[path].status in QUEUED_STATUSES:
             self._update_project_status(path, "Ready", "Task was removed from the queue.")
             self._refresh_progress_report()
 
@@ -466,7 +499,6 @@ class ImageRunnerWindow(Window):
 
     def on_update_config(self, *_args: ty.Any) -> None:
         """Update runner configuration."""
-        self.CONFIG.n_parallel = self.n_parallel.value()
         self.CONFIG.write_registered = self.write_registered_check.isChecked()
         self.CONFIG.write_not_registered = self.write_not_registered_check.isChecked()
         self.CONFIG.write_attached = self.write_attached_check.isChecked()
@@ -475,8 +507,15 @@ class ImageRunnerWindow(Window):
         self.CONFIG.rename = self.rename_check.isChecked()
         self.CONFIG.as_uint8 = self.as_uint8_check.isChecked()
         self.CONFIG.clip = self.clip_combo.currentText()
-        QUEUE.set_max_parallel(self.CONFIG.n_parallel)
         self.on_set_write_warning()
+
+    def on_update_parallel_jobs(self, n_parallel: int) -> None:
+        """Set the parallel job limit and fill free slots during an active run."""
+        self.CONFIG.n_parallel = QUEUE.n_parallel = n_parallel
+        with hp.qt_signals_blocked(self.queue_popup.n_tasks):
+            self.queue_popup.n_tasks.setValue(n_parallel)
+        if QUEUE.is_running():
+            self._start_next_queued_task()
 
     def on_toggle_write(self) -> None:
         """Toggle all write options."""
@@ -555,9 +594,6 @@ class ImageRunnerWindow(Window):
             "<b>Progress</b>: "
             f"{loaded} loaded | {valid} valid | {queued} queued | {running} running | "
             f"{finished} finished | {failed} failed/invalid | {cancelled} cancelled"
-        )
-        self.status_counts_label.setText(
-            f"Queued: {queued}, Running: {running}, Finished: {finished}, Failed: {failed}"
         )
         self.queue_bad_btn.setEnabled(any(card.review_state == "bad" for card in self.cards.values()))
 
@@ -678,38 +714,49 @@ class ImageRunnerWindow(Window):
 
     def _setup_ui(self) -> None:
         """Create panel."""
-        self.add_files_btn = hp.make_btn(
+        self.add_files_btn = hp.make_qta_btn(
             self,
-            "Add project files...",
-            tooltip="Select Elastix or Valis registration project files.",
+            "mdi6.file-plus-outline",
+            tooltip="Add Elastix or Valis registration project files.",
             func=self.on_add_project_files,
+            size_preset="normal",
         )
-        self.add_directory_btn = hp.make_btn(
+        self.add_directory_btn = hp.make_qta_btn(
             self,
-            "Add project directory...",
-            tooltip="Select an Elastix or Valis registration project directory.",
+            "mdi6.folder-plus-outline",
+            tooltip="Add an Elastix or Valis registration project directory.",
             func=self.on_add_project_directory,
+            size_preset="normal",
         )
-        self.start_queue_btn = hp.make_btn(
+        self.start_queue_btn = hp.make_qta_btn(
             self,
-            "Start queue",
-            tooltip="Start pending queue tasks.",
+            "run",
+            tooltip="Start the queue and run pending jobs.",
             func=self.on_start_queue,
+            size_preset="normal",
         )
-        self.queue_all_btn = hp.make_btn(
+        self.queue_all_btn = hp.make_qta_btn(
             self,
-            "Queue all",
-            tooltip="Add all loaded projects to the queue as pending tasks.",
+            "mdi6.playlist-plus",
+            tooltip="Queue all loaded projects.",
             func=self.on_queue_all_projects,
+            size_preset="normal",
         )
-        self.queue_bad_btn = hp.make_btn(
+        self.queue_bad_btn = hp.make_qta_btn(
             self,
-            "Queue bad",
-            tooltip="Add all loaded projects marked as bad to the queue.",
+            "mdi6.alert-plus-outline",
+            tooltip="Queue all loaded projects marked as bad.",
             func=self.on_queue_bad_projects,
             disabled=True,
+            size_preset="normal",
         )
-        self.clear_btn = hp.make_btn(self, "Clear", tooltip="Clear loaded projects.", func=self.on_clear_projects)
+        self.clear_btn = hp.make_qta_btn(
+            self,
+            "mdi6.broom",
+            tooltip="Clear loaded projects and remove their pending tasks. Project files are kept.",
+            func=self.on_clear_projects,
+            size_preset="normal",
+        )
         self.filter_by_name = hp.make_line_edit(
             self,
             placeholder="Filter by name...",
@@ -736,7 +783,18 @@ class ImageRunnerWindow(Window):
             minimum=1,
             maximum=8,
             tooltip="Number of parallel queue processes.",
-            func=self.on_update_config,
+            func=self.on_update_parallel_jobs,
+        )
+        self.queue_popup = QueuePopup(self)
+        self.queue_popup.clear_btn.clicked.disconnect(self.queue_popup.queue_list.on_clear_queue)
+        self.queue_popup.clear_btn.clicked.connect(self.on_clear_queue)
+        self.queue_popup.clear_btn.setToolTip("Clear pending jobs and queue history.")
+        parallel_slider = self.queue_popup.n_tasks
+        parallel_slider.valueChanged.disconnect(QUEUE.set_max_parallel)
+        parallel_slider.setRange(self.n_parallel.minimum(), self.n_parallel.maximum())
+        parallel_slider.valueChanged.connect(self.n_parallel.setValue)
+        self.queue_btn = hp.make_qta_btn(
+            self, "queue", tooltip="Open the task queue.", func=self.queue_popup.show, size_preset="normal"
         )
 
         self.scroll_area = QScrollArea(self)
@@ -752,8 +810,8 @@ class ImageRunnerWindow(Window):
 
         self.progress_report = hp.make_label(
             self,
-            "<b>Progress</b>: 0 loaded | 0 valid | 0 queued | 0 running | 0 finished | 0 failed/invalid",
-            enable_url=True,
+            "",
+            wrap=True,
         )
 
         widget = QWidget(self)
@@ -762,8 +820,7 @@ class ImageRunnerWindow(Window):
         layout.addWidget(
             hp.make_label(
                 self,
-                "Drop Elastix/Valis registration projects here, or load them with the buttons below. "
-                "Queued jobs are added as pending tasks.",
+                "Drop Elastix or Valis registration projects here, or add project files or a directory.",
                 alignment=Qt.AlignmentFlag.AlignHCenter,
                 object_name="large_text",
                 wrap=True,
@@ -774,10 +831,6 @@ class ImageRunnerWindow(Window):
             hp.make_h_layout(
                 self.add_files_btn,
                 self.add_directory_btn,
-                self.queue_all_btn,
-                self.queue_bad_btn,
-                self.start_queue_btn,
-                self.clear_btn,
                 spacing=2,
                 stretch_after=True,
             )
@@ -796,6 +849,17 @@ class ImageRunnerWindow(Window):
         )
         layout.addWidget(self.scroll_area, stretch=1)
         layout.addWidget(self.progress_report)
+        layout.addLayout(
+            hp.make_h_layout(
+                self.queue_all_btn,
+                self.queue_bad_btn,
+                self.start_queue_btn,
+                self.queue_btn,
+                self.clear_btn,
+                spacing=2,
+                stretch_after=True,
+            )
+        )
         layout.addWidget(self._make_export_options(widget))
         layout.addLayout(
             hp.make_h_layout(
@@ -833,20 +897,6 @@ class ImageRunnerWindow(Window):
         self.menubar.addAction(self._make_help_menu().menuAction())
         self.setMenuBar(self.menubar)
 
-    def _make_statusbar(self) -> None:
-        """Make statusbar."""
-        super()._make_statusbar()
-        self.queue_popup = QueuePopup(self)
-        self.queue_btn = hp.make_qta_btn(
-            self, "queue", tooltip="Open queue popup.", func=self.queue_popup.show, size_preset="small"
-        )
-        self.status_counts_label = hp.make_label(
-            self,
-            "Queued: 0, Running: 0, Finished: 0, Failed: 0",
-        )
-        self.statusbar.insertPermanentWidget(0, self.queue_btn)
-        self.statusbar.insertPermanentWidget(1, self.status_counts_label)
-
     def _get_console_variables(self) -> dict[str, ty.Any]:
         variables = super()._get_console_variables()
         variables.update({"projects": self.projects, "queue": QUEUE})
@@ -858,10 +908,6 @@ class ImageRunnerWindow(Window):
             self._console.close()
         self.CONFIG.save()
         evt.accept()
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        """Drop event."""
-        super().dropEvent(event)
 
 
 if __name__ == "__main__":  # pragma: no cover
