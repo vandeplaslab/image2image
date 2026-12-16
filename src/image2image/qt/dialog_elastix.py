@@ -16,6 +16,7 @@ from qtextra.utils.utilities import connect
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QSizePolicy, QSplitter, QWidget
 
+import image2image.constants as C
 from image2image import __version__
 from image2image.config import get_elastix_config
 from image2image.enums import ALLOWED_ELASTIX_FORMATS, ALLOWED_PROJECT_ELASTIX_FORMATS, PYRAMID_TO_LEVEL
@@ -45,8 +46,14 @@ def make_registration_task(
     rename: bool = True,
     clip: str = "remove",
     cli_command_func: ty.Callable | None = get_i2reg_path,
+    initialize_with_mask: bool = False,
+    minimum_pyramid_size: int = 0,
 ) -> Task:
-    """Make registration task."""
+    """Make registration task.
+
+    `initialize_with_mask` and `minimum_pyramid_size` (0 is off) are passed to `i2reg elastix register` only when set,
+    so the default command also runs with older versions of i2reg.
+    """
     if cli_command_func is None:
         cli_command_func = get_i2reg_path
 
@@ -60,6 +67,8 @@ def make_registration_task(
         as_uint8=as_uint8,
         rename=rename,
         clip=clip,
+        initialize_with_mask=initialize_with_mask,
+        minimum_pyramid_size=minimum_pyramid_size,
     )
 
     commands = []
@@ -87,6 +96,10 @@ def make_registration_task(
         pad_str(project.project_dir),
         "--no_write",
     ]
+    if initialize_with_mask:
+        register_command.append("--initialize_with_mask")
+    if minimum_pyramid_size > 0:
+        register_command.extend(["--minimum_pyramid_size", str(minimum_pyramid_size)])
     commands.append(register_command)
 
     # write command
@@ -170,6 +183,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         rename: bool = False,
         clip: str = "remove",
         cli_command_func: ty.Callable | None = None,
+        initialize_with_mask: bool = False,
+        minimum_pyramid_size: int = 0,
         **_kwargs: ty.Any,
     ) -> Task:
         """Make registration task."""
@@ -185,7 +200,46 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             rename=rename,
             clip=clip,
             cli_command_func=cli_command_func,
+            initialize_with_mask=initialize_with_mask,
+            minimum_pyramid_size=minimum_pyramid_size,
         )
+
+    def get_registration_options(self) -> dict[str, ty.Any]:
+        """Return the elastix registration options selected in the UI."""
+        return {
+            "initialize_with_mask": self.initialize_with_mask_check.isChecked(),
+            "minimum_pyramid_size": self.minimum_pyramid_spin.value(),
+        }
+
+    def on_update_registration_config(self, _: ty.Any = None) -> None:
+        """Store the registration options in the config."""
+        self.CONFIG.initialize_with_mask = self.initialize_with_mask_check.isChecked()
+        self.CONFIG.minimum_pyramid_size = self.minimum_pyramid_spin.value()
+
+    def _make_registration_option_widgets(self, side_widget: QWidget) -> QWidget:
+        """Make the collapsible section with opt-in elastix registration options."""
+        self.initialize_with_mask_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.INITIALIZE_WITH_MASK_TOOLTIP,
+            value=self.CONFIG.initialize_with_mask,
+            func=self.on_update_registration_config,
+        )
+        self.minimum_pyramid_spin = hp.make_int_spin_box(
+            self,
+            minimum=0,
+            maximum=1024,
+            step_size=8,
+            value=self.CONFIG.minimum_pyramid_size,
+            suffix=" px",
+            special_value="Off",
+            tooltip=C.MINIMUM_PYRAMID_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        settings = hp.make_advanced_collapsible(side_widget, "Registration options", allow_checkbox=False)
+        settings.addRow(hp.make_label(self, "Initialize with mask"), self.initialize_with_mask_check)
+        settings.addRow(hp.make_label(self, "Minimum pyramid size"), self.minimum_pyramid_spin)
+        return settings
 
     def setup_events(self, state: bool = True) -> None:
         """Setup events."""
@@ -560,6 +614,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         )
         self.registration_settings.addRow(self.registration_map)
         side_layout.addRow(self.registration_settings)
+        # Registration options
+        side_layout.addRow(self._make_registration_option_widgets(side_widget))
         # Advanced options
         self.hidden_settings = self._make_hidden_widgets(side_widget)
         side_layout.addRow(self.hidden_settings)

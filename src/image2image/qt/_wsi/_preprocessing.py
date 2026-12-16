@@ -200,6 +200,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.equalize_check,
             self.contrast_check,
             self.invert_check,
+            self.clip_spin,
             disabled=self.method.currentText() != "I2RegPreprocessor",
         )
         hp.disable_widgets(
@@ -247,6 +248,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.contrast_check.setChecked(self.preprocessing.contrast_enhance)
             self.equalize_check.setChecked(self.preprocessing.equalize_histogram)
             self.invert_check.setChecked(self.preprocessing.invert_intensity)
+            self.clip_spin.setValue(self.preprocessing.clip_percentile or 0)
             # spatial
             flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 2}.get(self.preprocessing.flip, 0)
             self.flip_choices_toggle.value = ["None", "Horizontal", "Vertical"][flip]
@@ -291,6 +293,8 @@ class PreprocessingDialog(QtFramelessTool):
         self.preprocessing.contrast_enhance = self.contrast_check.isChecked()
         self.preprocessing.equalize_histogram = self.equalize_check.isChecked()
         self.preprocessing.invert_intensity = self.invert_check.isChecked()
+        # 0 is shown as "Off"
+        self.preprocessing.clip_percentile = self.clip_spin.value() or None
         self.preprocessing.channel_indices, self.preprocessing.channel_names = self.get_selected_channels()
         self.evt_update.emit(self.preprocessing)
         self.on_preview_preprocessing()
@@ -530,6 +534,20 @@ class PreprocessingDialog(QtFramelessTool):
             func=self.on_update_model,
         )
         self.invert_check = hp.make_checkbox(self, "", tooltip="Invert intensity", func=self.on_update_model)
+        self.clip_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.1,
+            n_decimals=2,
+            value=0,
+            special_value="Off",
+            tooltip="Upper intensity percentile used when converting the image to 8-bit, e.g. 99.5.<br>Brighter pixels"
+            " (debris, saturated spots) are clipped so they don't compress the tissue into a few grey levels."
+            "<br>Off uses the image minimum and maximum.<br>Has no effect on RGB images (e.g. H&E or PAS), which"
+            " are converted to greyscale instead.",
+            func=self.on_update_model,
+        )
         self.channel_table = QtCheckableTableView(
             self, config=self.TABLE_CONFIG, enable_all_check=True, sortable=True, double_click_to_check=True
         )
@@ -699,6 +717,7 @@ class PreprocessingDialog(QtFramelessTool):
         layout.addRow("Contrast enhancement", self.contrast_check)
         layout.addRow("Background subtraction", self.background_toggle)
         layout.addRow("Invert intensity", self.invert_check)
+        layout.addRow("Clip intensity (percentile)", self.clip_spin)
         layout.addRow(self.channel_table)
         layout.addRow(hp.make_h_layout(self.filter_by_channel, stretch_id=(0,), spacing=1))
         layout.addRow(hp.make_h_line_with_text("Spatial", self))

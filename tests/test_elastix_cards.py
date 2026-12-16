@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
 from threading import get_ident
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -137,6 +137,44 @@ def test_task_uses_clip_and_native_resolution(tmp_path) -> None:
     assert "--native_resolution" in write_command
     assert write_command[write_command.index("--clip") + 1].strip("\"'") == "ignore"
     assert task.task_id != _make("clip").task_id
+
+
+def test_task_passes_registration_options_only_when_set(tmp_path) -> None:
+    """Registration options end up in the register command and the task id, and are omitted when off."""
+    project = ElastixReg(name="test", output_dir=tmp_path, init=False)
+
+    def _make(**kwargs):
+        return ImageElastixPlugin.make_registration_task(project, cli_command_func=lambda: "i2reg", **kwargs)
+
+    default = _make()
+    register_command = default.commands[1]
+    assert "--initialize_with_mask" not in register_command
+    assert "--minimum_pyramid_size" not in register_command
+
+    task = _make(initialize_with_mask=True, minimum_pyramid_size=16)
+    register_command = task.commands[1]
+    assert "--initialize_with_mask" in register_command
+    assert register_command[register_command.index("--minimum_pyramid_size") + 1] == "16"
+    assert task.task_id != default.task_id
+
+
+def test_registration_option_widgets_follow_config(qtbot) -> None:
+    """Registration option widgets start from the config, write changes back and feed the task options."""
+    widget = QWidget()
+    qtbot.addWidget(widget)
+    widget.CONFIG = SimpleNamespace(initialize_with_mask=True, minimum_pyramid_size=16)
+    for name in ("_make_registration_option_widgets", "on_update_registration_config", "get_registration_options"):
+        setattr(widget, name, MethodType(getattr(ImageElastixPlugin, name), widget))
+
+    widget._make_registration_option_widgets(widget)
+    assert widget.get_registration_options() == {"initialize_with_mask": True, "minimum_pyramid_size": 16}
+
+    widget.initialize_with_mask_check.setChecked(False)
+    widget.minimum_pyramid_spin.setValue(0)
+    assert widget.minimum_pyramid_spin.text() == "Off"
+    assert widget.CONFIG.initialize_with_mask is False
+    assert widget.CONFIG.minimum_pyramid_size == 0
+    assert widget.get_registration_options() == {"initialize_with_mask": False, "minimum_pyramid_size": 0}
 
 
 # Tests below need the full Elastix plugin (and therefore an OpenGL context).

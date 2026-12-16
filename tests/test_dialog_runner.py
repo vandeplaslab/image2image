@@ -301,6 +301,40 @@ def test_queue_controls_below_progress_report(qtbot: QtBot) -> None:
     assert not hasattr(window, "status_counts_label")
 
 
+def test_registration_options_reach_elastix_tasks_only(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass the Elastix registration options to Elastix tasks, but not to Valis tasks."""
+    from image2image.qt import dialog_elastix, dialog_valis
+
+    window = ImageRunnerWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    # restore the user config after the test
+    monkeypatch.setattr(window.CONFIG, "initialize_with_mask", window.CONFIG.initialize_with_mask)
+    monkeypatch.setattr(window.CONFIG, "minimum_pyramid_size", window.CONFIG.minimum_pyramid_size)
+
+    calls: dict[str, dict[str, ty.Any]] = {}
+    monkeypatch.setattr(dialog_elastix, "make_registration_task", lambda **kws: calls.setdefault("elastix", kws))
+    monkeypatch.setattr(dialog_valis, "make_registration_task", lambda **kws: calls.setdefault("valis", kws))
+
+    window.initialize_with_mask_check.setChecked(True)
+    window.minimum_pyramid_spin.setValue(16)
+    assert window.CONFIG.initialize_with_mask is True
+    assert window.CONFIG.minimum_pyramid_size == 16
+
+    project = _make_runner_project(tmp_path)
+    window._make_registration_task(project)
+    window._make_registration_task(RunnerProject("valis", project.project_dir, project.project))
+    assert calls["elastix"]["initialize_with_mask"] is True
+    assert calls["elastix"]["minimum_pyramid_size"] == 16
+    assert "initialize_with_mask" not in calls["valis"]
+    assert "minimum_pyramid_size" not in calls["valis"]
+
+    window.minimum_pyramid_spin.setValue(0)
+    assert window.minimum_pyramid_spin.text() == "Off"
+    assert window.CONFIG.minimum_pyramid_size == 0
+
+
 def test_progress_report_shows_project_state_counts(qtbot: QtBot, tmp_path: Path) -> None:
     """Show aggregate project states in the runner progress report."""
     window = ImageRunnerWindow(None, run_check_version=False)

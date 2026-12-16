@@ -121,6 +121,10 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         """Make registration task."""
         raise NotImplementedError("Must implement method")
 
+    def get_registration_options(self) -> dict[str, ty.Any]:
+        """Return extra keyword arguments for `make_registration_task` selected in the UI."""
+        return {}
+
     @property
     def registration_model(self) -> ElastixReg | ValisReg:
         """Registration model."""
@@ -370,6 +374,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             clip=self.clip_combo.currentText(),
             with_i2reg=not self.RUN_DISABLED,
             cli_command_func=cli_command_func,
+            **self.get_registration_options(),
         )
         if task:
             if cli:

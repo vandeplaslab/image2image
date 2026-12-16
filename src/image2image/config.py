@@ -358,6 +358,21 @@ class ElastixConfig(SingleAppConfig):
         """Serialize transformations."""
         return tuple(value)
 
+    # registration options
+    initialize_with_mask: bool = Field(
+        False,
+        title="Initialize with mask",
+        description="Keep elastix's automatic initialization when the target image has a mask.",
+        json_schema_extra={"in_app": True},
+    )
+    minimum_pyramid_size: int = Field(
+        0,
+        ge=0,
+        title="Minimum pyramid size",
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 is off).",
+        json_schema_extra={"in_app": True},
+    )
+
 
 class ValisConfig(SingleAppConfig):
     """Configuration for the viewer app."""
@@ -604,6 +619,20 @@ class RunnerConfig(SingleAppConfig):
     )
     clip: ty.Literal["ignore", "clip", "remove", "part-remove"] = Field(
         "remove", title="Clip", description="Clip.", json_schema_extra={"in_app": True}
+    )
+    initialize_with_mask: bool = Field(
+        False,
+        title="Initialize with mask",
+        description="Keep elastix's automatic initialization when the target image has a mask (Elastix projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    minimum_pyramid_size: int = Field(
+        0,
+        ge=0,
+        title="Minimum pyramid size",
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 is off, Elastix"
+        " projects only).",
+        json_schema_extra={"in_app": True},
     )
 
 

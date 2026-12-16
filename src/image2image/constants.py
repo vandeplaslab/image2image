@@ -12,6 +12,15 @@ UINT8_WARNING = (
     " a concert since that data is already in the 0-255 range. However, if you are exporting images with a<br>"
     " dynamic range greater than 0-255, then you should be careful (e.g. AF, IHC, CODEX)."
 )
+INITIALIZE_WITH_MASK_TOOLTIP = (
+    "Keep elastix's automatic initialization when the target image has a mask. The centre of the target"
+    " mask is then mapped onto the centre of the moving image (or of its mask), which works best when both"
+    " images have a mask.<br>By default, a target mask starts the first registration from the identity."
+)
+MINIMUM_PYRAMID_SIZE_TOOLTIP = (
+    "Drop coarse pyramid levels whose smallest side would be below this many pixels, e.g. 16.<br>"
+    "Very coarse levels of small registration images contain too little detail to register."
+)
 
 REGISTRATION_PATH_HELP = (
     "Type or registration path. There are several types including:<br>"

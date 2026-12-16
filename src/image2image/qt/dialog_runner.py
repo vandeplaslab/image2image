@@ -353,6 +353,8 @@ class ImageRunnerWindow(Window):
                 rename=self.CONFIG.rename,
                 clip=self.CONFIG.clip,
                 cli_command_func=cli_command_func,
+                initialize_with_mask=self.CONFIG.initialize_with_mask,
+                minimum_pyramid_size=self.CONFIG.minimum_pyramid_size,
             )
         from image2image.qt.dialog_valis import make_registration_task
 
@@ -508,6 +510,11 @@ class ImageRunnerWindow(Window):
         self.CONFIG.as_uint8 = self.as_uint8_check.isChecked()
         self.CONFIG.clip = self.clip_combo.currentText()
         self.on_set_write_warning()
+
+    def on_update_registration_config(self, *_args: ty.Any) -> None:
+        """Store the Elastix registration options."""
+        self.CONFIG.initialize_with_mask = self.initialize_with_mask_check.isChecked()
+        self.CONFIG.minimum_pyramid_size = self.minimum_pyramid_spin.value()
 
     def on_update_parallel_jobs(self, n_parallel: int) -> None:
         """Set the parallel job limit and fill free slots during an active run."""
@@ -712,6 +719,33 @@ class ImageRunnerWindow(Window):
         )
         return self.hidden_settings
 
+    def _make_registration_options(self, parent: QWidget) -> QWidget:
+        """Create the opt-in Elastix registration option controls (Valis projects ignore them)."""
+        self.initialize_with_mask_check = hp.make_checkbox(
+            parent,
+            "",
+            tooltip=C.INITIALIZE_WITH_MASK_TOOLTIP,
+            value=self.CONFIG.initialize_with_mask,
+            func=self.on_update_registration_config,
+        )
+        self.minimum_pyramid_spin = hp.make_int_spin_box(
+            parent,
+            minimum=0,
+            maximum=1024,
+            step_size=8,
+            value=self.CONFIG.minimum_pyramid_size,
+            suffix=" px",
+            special_value="Off",
+            tooltip=C.MINIMUM_PYRAMID_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        settings = hp.make_advanced_collapsible(
+            parent, "Registration options (Elastix)", allow_checkbox=False, allow_icon=False
+        )
+        settings.addRow(hp.make_label(parent, "Initialize with mask"), self.initialize_with_mask_check)
+        settings.addRow(hp.make_label(parent, "Minimum pyramid size"), self.minimum_pyramid_spin)
+        return settings
+
     def _setup_ui(self) -> None:
         """Create panel."""
         self.add_files_btn = hp.make_qta_btn(
@@ -860,6 +894,7 @@ class ImageRunnerWindow(Window):
                 stretch_after=True,
             )
         )
+        layout.addWidget(self._make_registration_options(widget))
         layout.addWidget(self._make_export_options(widget))
         layout.addLayout(
             hp.make_h_layout(

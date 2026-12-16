@@ -79,6 +79,19 @@ def test_intensity_edit_keeps_projection_and_dtype(qtbot) -> None:
     assert dialog.preprocessing.as_uint8 is False
 
 
+def test_clip_percentile_round_trip(qtbot) -> None:
+    """The clip percentile is loaded into the dialog, and 'Off' (0) is saved as None."""
+    dialog = PreprocessingDialog(_make_modality(clip_percentile=99.5))
+    qtbot.addWidget(dialog)
+    assert dialog.clip_spin.value() == 99.5
+
+    dialog.clip_spin.setValue(98.0)
+    assert dialog.preprocessing.clip_percentile == 98.0
+    dialog.clip_spin.setValue(0)
+    assert dialog.clip_spin.text() == "Off"
+    assert dialog.preprocessing.clip_percentile is None
+
+
 def test_selected_channels_ignore_table_sorting(qtbot) -> None:
     """Channel names are saved in reader order even if the table is sorted."""
     channel_names = ["d", "b", "c", "a"]
