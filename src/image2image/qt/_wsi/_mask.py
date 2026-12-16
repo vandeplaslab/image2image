@@ -567,7 +567,12 @@ class MaskDialog(ShapesDialog):
         self.evt_mask.emit(modality)
 
     def on_auto_generate_mask(self) -> None:
-        """Automatically generate a coarse tissue mask for the current modality and show it as editable polygons."""
+        """Automatically generate a coarse tissue mask for the current modality and show it as editable polygons.
+
+        The mask is computed on the pre-processed thumbnail (channel selection, intensity adjustments, flip, rotation,
+        translation, etc.), so it is in the same coordinate system as the pre-processed preview and drawn masks.
+        """
+        from image2image_reg.enums import ImageType
         from image2image_reg.utils.mask import generate_tissue_mask, mask_to_polygons
 
         modality = self.current_modality
@@ -578,10 +583,12 @@ class MaskDialog(ShapesDialog):
         ):
             return
         reader = self._parent.data_model.get_wrapper().get_reader_for_path(modality.path)
-        image, (resolution, _) = reader.get_thumbnail()
+        preprocessing = modality.preprocessing
+        image, (resolution, _) = self._parent._read_and_preprocess(reader, -1, preprocessing)
         mask = generate_tissue_mask(
-            np.asarray(image),
-            is_rgb=reader.is_rgb,
+            image,
+            # light-background images (e.g. brightfield) have dark tissue unless the intensity is inverted
+            dark_tissue=(preprocessing.image_type == ImageType.LIGHT) != preprocessing.invert_intensity,
             expand_px=self.auto_expand.value() / resolution,
             min_size_px=self.auto_min_size.value() / resolution,
             smooth_px=self.auto_smooth.value() / resolution,
@@ -636,7 +643,8 @@ class MaskDialog(ShapesDialog):
             self,
             "Auto-generate mask",
             func=self.on_auto_generate_mask,
-            tooltip="Generate a coarse tissue mask for the current modality. The shapes can be edited afterwards"
+            tooltip="Generate a coarse tissue mask for the current modality from its pre-processed image (channel"
+            " selection, intensity adjustments, rotation, translation, etc.). The shapes can be edited afterwards"
             " and are associated with the modality using 'Add mask' (or automatically if already masked).",
         )
         layout.addRow(hp.make_h_line_with_text("Automatic mask", self))
