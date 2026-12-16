@@ -10,7 +10,7 @@ from qtextra import helpers as hp
 from qtextra.widgets.qt_dialog import QtDialog
 from qtextra.widgets.qt_progress_report import ProgressReportStep, ProgressStepStatus, QtProgressReport
 from qtpy.QtCore import Signal
-from qtpy.QtGui import QCloseEvent
+from qtpy.QtGui import QCloseEvent, QShowEvent
 from qtpy.QtWidgets import QPushButton, QVBoxLayout, QWidget
 from superqt.utils import GeneratorWorker, create_worker
 
@@ -90,6 +90,7 @@ class AutoTranslateDialog(QtDialog):
         self.n_completed = 0
         self._cancelled = False
         self._worker: GeneratorWorker | None = None
+        self._fitted = False
         super().__init__(parent, title="Estimate translation")
         self.setModal(True)
         self.setMinimumWidth(450)
@@ -127,6 +128,13 @@ class AutoTranslateDialog(QtDialog):
             self.on_cancel()
             return
         super().reject()
+
+    def showEvent(self, event: QShowEvent) -> None:  # type: ignore[override]
+        """Fit the dialog to the progress report on first show, so it only scrolls when it doesn't fit on the screen."""
+        if not self._fitted:
+            self._fitted = True
+            hp.fit_window_to_scroll_area(self, self._scroll_area)
+        super().showEvent(event)
 
     def closeEvent(self, event: QCloseEvent | None = None) -> None:  # type: ignore[override]
         """Cancel rather than close while estimates are running."""
@@ -176,8 +184,8 @@ class AutoTranslateDialog(QtDialog):
         self.status_label = hp.make_label(self, text, wrap=True)
 
         self.progress_report = QtProgressReport([ProgressReportStep(title=m.name) for m in self.modalities], self)
-        scroll_widget, scroll_area = hp.make_scroll_area(self)
+        scroll_widget, self._scroll_area = hp.make_scroll_area(self)
         hp.make_v_layout(self.progress_report, parent=scroll_widget, stretch_after=True)
 
         self.cancel_btn = hp.make_btn(self, "Cancel", func=self.on_cancel)
-        return hp.make_v_layout(self.status_label, scroll_area, self.cancel_btn, stretch_id=(1,))
+        return hp.make_v_layout(self.status_label, self._scroll_area, self.cancel_btn, stretch_id=(1,))
