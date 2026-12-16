@@ -973,7 +973,10 @@ def create_new_window(plugin: str, *extra_args: ty.Any) -> None:
     if extra_args:
         for arg in extra_args:
             if isinstance(arg, str):
-                arguments.append(pad_str(arg))
+                if arg.startswith("-"):
+                    arguments.append(arg)
+                else:
+                    arguments.append(pad_str(arg))
     logger.trace(f"Executing {program} {' '.join(arguments)}...")
     if IS_WIN and hasattr(process, "setNativeArguments"):
         process.setNativeArguments(" ".join(arguments))

@@ -120,8 +120,8 @@ class QtRunnerProjectCard(QFrame):
         edit_app_name = "Elastix" if project.kind == "elastix" else "Valis"
         self.edit_btn = hp.make_qta_btn(
             self,
-            edit_app_name,
-            tooltip=f"Open this bad project in the {edit_app_name} app for edits.",
+            edit_app_name.lower(),
+            tooltip=f"Open this project in the {edit_app_name} app for edits.",
             func=lambda: self.evt_edit.emit(self.project.project_dir),
             size_preset="normal",
         )
