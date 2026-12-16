@@ -540,7 +540,7 @@ class QtModalityItem(QFrame):
                 parent=self,
                 locked=self.lock_btn.locked,
                 valis=self.valis,
-                magic_targets=partial(self._parent.get_magic_targets, self.modality),
+                translation_targets=partial(self._parent.get_translation_targets, self.modality),
             )
             self._preprocessing_dlg.evt_update.connect(self._on_update_preprocessing)
             self._preprocessing_dlg.evt_preview_preprocessing.connect(self.evt_preview_preprocessing.emit)
@@ -676,8 +676,8 @@ class QtModalityList(QScrollArea):
             if widget:
                 widget.on_update_preprocessing()
 
-    def get_magic_targets(self, source: Modality) -> list[Modality]:
-        """Return loaded modalities that can be selected as Magic translation targets."""
+    def get_translation_targets(self, source: Modality) -> list[Modality]:
+        """Return loaded modalities that can be selected as auto-translation targets."""
         return [modality for modality in self.model_iter() if modality.name != source.name]
 
     def on_make_modality_item(self, modality: Modality) -> QtModalityItem:

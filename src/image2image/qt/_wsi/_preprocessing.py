@@ -150,15 +150,15 @@ class PreprocessingDialog(QtFramelessTool):
         parent: QWidget | None = None,
         locked: bool = False,
         valis: bool = False,
-        magic_targets: ty.Callable[[], ty.Iterable[Modality]] | None = None,
+        translation_targets: ty.Callable[[], ty.Iterable[Modality]] | None = None,
     ):
         self.valis = valis
         self.color = color
         self.modality = modality
-        self._magic_targets = magic_targets
-        self._magic_worker: FunctionWorker[tuple[float, float]] | None = None
-        self._magic_cancelled = False
-        self._magic_widget_state: dict[QWidget, bool] | None = None
+        self._translation_targets = translation_targets
+        self._auto_translate_worker: FunctionWorker[tuple[float, float]] | None = None
+        self._auto_translate_cancelled = False
+        self._auto_translate_widget_state: dict[QWidget, bool] | None = None
         super().__init__(parent)
         self.setMinimumWidth(self.MINIMUM_WIDTH)
         self.setMaximumWidth(self.MAXIMUM_WIDTH)
@@ -187,7 +187,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.translate_y,
             self.translate_up,
             self.translate_down,
-            self.magic_btn,
+            self.auto_translate_btn,
             disabled=lock,
         )
 
@@ -339,7 +339,7 @@ class PreprocessingDialog(QtFramelessTool):
             "<br><b>Are you sure you wish to continue?</b>",
         ):
             return False
-        self._cancel_magic()
+        self._cancel_auto_translate()
         self.evt_update.emit(self.modality.preprocessing)
         self.close()
         return None
@@ -356,17 +356,17 @@ class PreprocessingDialog(QtFramelessTool):
         """Increment translation(y) by specified value."""
         self.translate_y.setValue(self.translate_y.value() + value)
 
-    def on_magic(self) -> None:
+    def on_auto_translate(self) -> None:
         """Select a target image and estimate the translation in a worker."""
-        if self._magic_worker is not None:
+        if self._auto_translate_worker is not None:
             return
         targets = (
-            {target.name: target for target in self._magic_targets() if target != self.modality}
-            if self._magic_targets
+            {target.name: target for target in self._translation_targets() if target != self.modality}
+            if self._translation_targets
             else {}
         )
         if not targets:
-            hp.warn_pretty(self, "Load another image before using Magic translation.", "No target image")
+            hp.warn_pretty(self, "Load another image before using auto-translation.", "No target image")
             return
 
         from qtextra.widgets.qt_select_one import QtScrollablePickOption
@@ -378,22 +378,22 @@ class PreprocessingDialog(QtFramelessTool):
             orientation="vertical",
         )
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-        hp.show_in_center_of_screen(dialog)
+        hp.show_above_widget(dialog, self.auto_translate_btn)
         if dialog.exec_() != QDialog.DialogCode.Accepted:
             return
         target = targets.get(dialog.option)
         if target is None or target.preprocessing is None:
             hp.warn_pretty(self, "The selected target does not have preprocessing settings.", "Invalid target")
             return
-        self._start_magic(target)
+        self._start_auto_translate(target)
 
-    def _start_magic(self, target: Modality) -> None:
+    def _start_auto_translate(self, target: Modality) -> None:
         """Start a background translation estimate against ``target``."""
         from image2image_reg.elastix.magic import estimate_translation
 
-        self._magic_cancelled = False
-        self._set_magic_busy(True)
-        self._magic_worker = create_worker(
+        self._auto_translate_cancelled = False
+        self._set_auto_translate_busy(True)
+        self._auto_translate_worker = create_worker(
             estimate_translation,
             self.modality,
             target,
@@ -401,40 +401,38 @@ class PreprocessingDialog(QtFramelessTool):
             deepcopy(target.preprocessing),
             _start_thread=True,
             _connect={
-                "returned": self._on_magic_finished,
-                "errored": self._on_magic_error,
-                "finished": self._on_magic_worker_finished,
+                "returned": self._on_auto_translate_finished,
+                "errored": self._on_auto_translate_error,
+                "finished": self._on_auto_translate_worker_finished,
             },
         )
 
-    def _set_magic_busy(self, busy: bool) -> None:
-        """Disable editing controls while a Magic estimate is running."""
+    def _set_auto_translate_busy(self, busy: bool) -> None:
+        """Disable editing controls while a translation estimate is running."""
         if busy:
-            self._magic_widget_state = {
-                widget: widget.isEnabled()
-                for widget in self.findChildren(QWidget)
-                if widget is not self.cancel_btn
+            self._auto_translate_widget_state = {
+                widget: widget.isEnabled() for widget in self.findChildren(QWidget) if widget is not self.cancel_btn
             }
-            for widget in self._magic_widget_state:
+            for widget in self._auto_translate_widget_state:
                 widget.setEnabled(False)
             self.cancel_btn.setEnabled(True)
-            self.magic_btn.setText("Working...")
+            self.auto_translate_btn.setText("Working...")
             return
-        if self._magic_widget_state is not None:
-            for widget, enabled in self._magic_widget_state.items():
+        if self._auto_translate_widget_state is not None:
+            for widget, enabled in self._auto_translate_widget_state.items():
                 widget.setEnabled(enabled)
-        self._magic_widget_state = None
-        self.magic_btn.setText("")
+        self._auto_translate_widget_state = None
+        self.auto_translate_btn.setText("")
 
-    def _cancel_magic(self) -> None:
-        """Discard a running Magic result when the dialog closes."""
-        self._magic_cancelled = True
-        if self._magic_worker is not None:
-            self._magic_worker.quit()
+    def _cancel_auto_translate(self) -> None:
+        """Discard a running auto-translation result when the dialog closes."""
+        self._auto_translate_cancelled = True
+        if self._auto_translate_worker is not None:
+            self._auto_translate_worker.quit()
 
-    def _on_magic_finished(self, translation: tuple[float, float]) -> None:
+    def _on_auto_translate_finished(self, translation: tuple[float, float]) -> None:
         """Apply a completed translation estimate to the current dialog state."""
-        if self._magic_cancelled:
+        if self._auto_translate_cancelled:
             return
         translate_x, translate_y = translation
         with self.setting_config():
@@ -442,16 +440,16 @@ class PreprocessingDialog(QtFramelessTool):
             self.translate_y.setValue(round(translate_y))
         self.on_update_transform_model()
 
-    def _on_magic_error(self, exception: Exception) -> None:
-        """Report a failed Magic estimate without changing the translation."""
-        if not self._magic_cancelled:
-            logger.exception("Magic translation failed: {}", exception)
-            hp.warn_pretty(self, str(exception), "Magic translation failed")
+    def _on_auto_translate_error(self, exception: Exception) -> None:
+        """Report a failed translation estimate without changing the translation."""
+        if not self._auto_translate_cancelled:
+            logger.exception("Auto-translation failed: {}", exception)
+            hp.warn_pretty(self, str(exception), "Auto-translation failed")
 
-    def _on_magic_worker_finished(self) -> None:
-        """Restore editing controls after a Magic worker exits."""
-        self._magic_worker = None
-        self._set_magic_busy(False)
+    def _on_auto_translate_worker_finished(self) -> None:
+        """Restore editing controls after an auto-translation worker exits."""
+        self._auto_translate_worker = None
+        self._set_auto_translate_busy(False)
 
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QFormLayout:
@@ -649,11 +647,11 @@ class PreprocessingDialog(QtFramelessTool):
         self.downsample_spin = hp.make_int_spin_box(
             self, default=1, minimum=1, maximum=10, tooltip="Downsample", func=self.on_update_transform_model
         )
-        self.magic_btn = hp.make_qta_btn(
+        self.auto_translate_btn = hp.make_qta_btn(
             self,
             "magic",
             tooltip="Estimate translation to overlap this image with another loaded image.",
-            func=self.on_magic,
+            func=self.on_auto_translate,
             size_preset="normal",
             standout=True,
         )
@@ -716,7 +714,7 @@ class PreprocessingDialog(QtFramelessTool):
                 self.translate_x,
                 self.translate_left,
                 self.translate_right,
-                self.magic_btn,
+                self.auto_translate_btn,
                 stretch_id=(1,),
                 margin=0,
                 spacing=0,

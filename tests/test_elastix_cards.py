@@ -95,10 +95,10 @@ def test_populate_replaces_stale_card(modality_list) -> None:
     )
 
 
-def test_magic_targets_exclude_source_by_name(modality_list) -> None:
-    """Magic targets exclude the source modality."""
+def test_auto_translate_targets_exclude_source_by_name(modality_list) -> None:
+    """Auto-translation targets exclude the source modality."""
     source = modality_list.registration_model.modalities["a_image"]
-    assert sorted(m.name for m in modality_list.get_magic_targets(source)) == ["b_image", "c_image"]
+    assert sorted(m.name for m in modality_list.get_translation_targets(source)) == ["b_image", "c_image"]
 
 
 def test_auto_attach_uses_file_stems_and_selected_pixel_size(

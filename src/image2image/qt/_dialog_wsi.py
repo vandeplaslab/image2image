@@ -646,6 +646,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         if self.registration_model.n_registrations == 0:
             hp.make_menu_item(self, "Rename...", menu=menu, func=self._on_rename)
         hp.make_menu_item(self, "Select channels...", menu=menu, func=self._on_select_channels)
+        hp.make_menu_item(
+            self, "Estimate translation to reference...", menu=menu, func=self._on_estimate_translation_all
+        )
         menu.addSeparator()
         hp.make_menu_from_options(
             self,
@@ -690,6 +693,71 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             modality.preprocessing.select_channels(channel_names=selected)
         self.modality_list.update_preprocessing_info()
         self.on_show_modalities()
+
+    def _on_estimate_translation_all(self) -> None:
+        """Estimate translation of every unlocked image modality to a reference modality chosen by the user."""
+        from image2image.qt._wsi._auto_translate import AutoTranslateDialog, make_reference_picker
+
+        widgets: dict[str, QtModalityItem] = {}
+        for modality, widget in self.modality_list.model_widget_iter():
+            if widget._preprocessing_dlg is not None:
+                hp.warn_pretty(
+                    self,
+                    "Please apply or close all open pre-processing dialogs before estimating translations.",
+                    "Pre-processing dialog open",
+                )
+                return
+            widgets[modality.name] = widget
+
+        modalities = {
+            name: self.registration_model.modalities[name]
+            for name in self.registration_model.get_image_modalities(with_attachment=False)
+            if self.registration_model.modalities[name].preprocessing is not None and name in widgets
+        }
+        if len(modalities) < 2:
+            hp.warn_pretty(self, "Load at least two images before estimating translations.", "Not enough images")
+            return
+
+        preselected = None
+        if self.IS_VALIS:
+            try:
+                preselected = self.registration_model.reference
+            except ValueError:  # reference points to a modality that no longer exists
+                preselected = None
+        dialog = make_reference_picker(self, list(modalities), preselected)
+        if dialog.exec_() != Qw.QDialog.DialogCode.Accepted or dialog.option not in modalities:
+            return
+        reference = modalities[dialog.option]
+
+        targets, skipped = [], []
+        for name, modality in modalities.items():
+            if name == reference.name:
+                continue
+            if widgets[name].lock_btn.locked:
+                skipped.append(name)
+            else:
+                targets.append(modality)
+        if not targets:
+            hp.warn_pretty(self, "All other images are locked.", "Nothing to align")
+            return
+
+        progress = AutoTranslateDialog(self, reference, targets, skipped)
+        progress.evt_translation.connect(self._on_translation_estimated)
+        progress.start()
+        progress.exec_()
+
+    def _on_translation_estimated(self, name: str, translate_x: float, translate_y: float) -> None:
+        """Apply an estimated translation to a modality and refresh its layer."""
+        modality = self.registration_model.modalities.get(name)
+        if modality is None or modality.preprocessing is None:
+            return
+        modality.preprocessing.translate_x = round(translate_x)
+        modality.preprocessing.translate_y = round(translate_y)
+        widget = self.modality_list.get_widget_for_modality(modality)
+        if widget is not None:
+            widget.on_update_preprocessing()
+        self.on_show_modalities()
+        logger.trace(f"Auto-translation of {name} set to x={translate_x:.1f}, y={translate_y:.1f}.")
 
     def _on_rename(self) -> None:
         """Rename channels."""
