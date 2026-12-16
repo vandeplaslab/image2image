@@ -747,9 +747,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         progress = AutoTranslateDialog(self, reference, targets, skipped)
         progress.evt_translation.connect(self._on_translation_estimated)
         progress.start()
+        # the dialog refuses to close while its worker runs, and is deleted by `exec_` once closed
+        # (WA_DeleteOnClose), so it must not be accessed after this
         progress.exec_()
-        # the dialog refuses to close while its worker runs, so nothing can signal it after this
-        progress.deleteLater()
 
     def _on_translation_estimated(self, name: str, translate_x: float, translate_y: float) -> None:
         """Apply an estimated translation to a modality and refresh its layer."""
