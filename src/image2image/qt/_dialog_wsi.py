@@ -1496,6 +1496,9 @@ class ImageWsiWindow(SingleViewerMixin):
         self._setup_config()
         self.queue_popup = self.plugin.queue_popup
         self.queue_btn.clicked.connect(self.queue_popup.show)  # noqa
+        # the plugin is created in `_setup_ui` (called by the base class) without the project, so load it here
+        if project_dir:
+            self.plugin._on_load_from_project(project_dir)
 
     @staticmethod
     def _setup_config() -> None:

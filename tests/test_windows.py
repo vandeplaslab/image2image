@@ -9,13 +9,13 @@ from qtpy.QtWidgets import QSplitter
 
 from image2image.qt.dialog_convert import ImageConvertWindow
 from image2image.qt.dialog_crop import ImageCropWindow
-from image2image.qt.dialog_elastix import ImageElastixWindow
+from image2image.qt.dialog_elastix import ImageElastixPlugin, ImageElastixWindow
 from image2image.qt.dialog_elastix3d import ImageElastix3dWindow
 from image2image.qt.dialog_fusion import ImageFusionWindow
 from image2image.qt.dialog_merge import ImageMergeWindow
 from image2image.qt.dialog_register import ImageRegistrationPlugin, ImageRegistrationWindow
 from image2image.qt.dialog_runner import ImageRunnerWindow
-from image2image.qt.dialog_valis import ImageValisWindow
+from image2image.qt.dialog_valis import ImageValisPlugin, ImageValisWindow
 from image2image.qt.dialog_viewer import ImageViewerWindow
 from image2image.qt.launcher import Launcher
 
@@ -98,6 +98,30 @@ def test_viewer_settings_splitter(
     splitter.moveSplitter(viewer_width - 100, 1)
 
     assert splitter.sizes() == [viewer_width - 100, settings_width + 100]
+
+
+@pytest.mark.parametrize(
+    ("window_class", "plugin_class"),
+    [(ImageElastixWindow, ImageElastixPlugin), (ImageValisWindow, ImageValisPlugin)],
+)
+def test_window_wsi_loads_project(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    window_class: type[ImageElastixWindow | ImageValisWindow],
+    plugin_class: type[ImageElastixPlugin | ImageValisPlugin],
+) -> None:
+    """Test Elastix/Valis windows load a supplied project directory."""
+    project_dir = tmp_path / "project.wsireg"
+    project_dir.mkdir()
+    loaded: list[str | Path] = []
+    monkeypatch.setenv("I2REG_ENABLE_VALIS", "1")
+    monkeypatch.setattr(plugin_class, "_on_load_from_project", lambda _self, path: loaded.append(path))
+
+    window = window_class(None, run_check_version=False, project_dir=project_dir)
+    qtbot.addWidget(window)
+
+    assert loaded == [project_dir]
 
 
 def test_window_valis(qtbot) -> None:
