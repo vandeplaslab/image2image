@@ -55,7 +55,7 @@ def iter_translation_estimates(
     Yields ``(index, IN_PROGRESS, None)`` before each estimate, then either ``(index, COMPLETE, (x, y))`` or
     ``(index, FAILED, exception)``. A failure does not stop the remaining estimates.
     """
-    from image2image_reg.elastix.magic import estimate_translation
+    from image2image_reg.elastix.auto_translate import estimate_translation
 
     for index, modality in enumerate(modalities):
         yield index, ProgressStepStatus.IN_PROGRESS, None

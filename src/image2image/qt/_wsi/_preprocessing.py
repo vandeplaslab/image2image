@@ -389,7 +389,7 @@ class PreprocessingDialog(QtFramelessTool):
 
     def _start_auto_translate(self, target: Modality) -> None:
         """Start a background translation estimate against ``target``."""
-        from image2image_reg.elastix.magic import estimate_translation
+        from image2image_reg.elastix.auto_translate import estimate_translation
 
         self._auto_translate_cancelled = False
         self._set_auto_translate_busy(True)

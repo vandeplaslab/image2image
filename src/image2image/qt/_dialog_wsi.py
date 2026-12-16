@@ -725,9 +725,12 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             except ValueError:  # reference points to a modality that no longer exists
                 preselected = None
         dialog = make_reference_picker(self, list(modalities), preselected)
-        if dialog.exec_() != Qw.QDialog.DialogCode.Accepted or dialog.option not in modalities:
+        accepted = dialog.exec_() == Qw.QDialog.DialogCode.Accepted
+        option = dialog.option
+        dialog.deleteLater()
+        if not accepted or option not in modalities:
             return
-        reference = modalities[dialog.option]
+        reference = modalities[option]
 
         targets, skipped = [], []
         for name, modality in modalities.items():
@@ -745,6 +748,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         progress.evt_translation.connect(self._on_translation_estimated)
         progress.start()
         progress.exec_()
+        # the dialog refuses to close while its worker runs, so nothing can signal it after this
+        progress.deleteLater()
 
     def _on_translation_estimated(self, name: str, translate_x: float, translate_y: float) -> None:
         """Apply an estimated translation to a modality and refresh its layer."""

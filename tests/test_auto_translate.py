@@ -83,11 +83,11 @@ def _fake_estimate(moving, fixed, moving_preprocessing, fixed_preprocessing):
 
 def test_iter_translation_estimates_continues_after_failure(monkeypatch) -> None:
     """Every modality is estimated in order, and one failure does not stop the rest."""
-    import image2image_reg.elastix.magic as magic
+    import image2image_reg.elastix.auto_translate as auto_translate
 
     from image2image.qt._wsi._auto_translate import ProgressStepStatus, iter_translation_estimates
 
-    monkeypatch.setattr(magic, "estimate_translation", _fake_estimate)
+    monkeypatch.setattr(auto_translate, "estimate_translation", _fake_estimate)
     reference = _make_modality("ref")
     outputs = list(iter_translation_estimates([_make_modality("bad"), _make_modality("abcd")], reference))
 
@@ -104,11 +104,11 @@ def test_iter_translation_estimates_continues_after_failure(monkeypatch) -> None
 
 def test_auto_translate_dialog_reports_results(qtbot, monkeypatch) -> None:
     """The progress dialog emits successful translations and records failures."""
-    import image2image_reg.elastix.magic as magic
+    import image2image_reg.elastix.auto_translate as auto_translate
 
     from image2image.qt._wsi._auto_translate import AutoTranslateDialog
 
-    monkeypatch.setattr(magic, "estimate_translation", _fake_estimate)
+    monkeypatch.setattr(auto_translate, "estimate_translation", _fake_estimate)
     dialog = AutoTranslateDialog(None, _make_modality("ref"), [_make_modality("bad"), _make_modality("abcd")])
     qtbot.addWidget(dialog)
     emitted = []
