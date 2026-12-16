@@ -566,6 +566,86 @@ class MaskDialog(ShapesDialog):
         logger.trace(f"Removed mask for modality {modality.name}")
         self.evt_mask.emit(modality)
 
+    def on_auto_generate_mask(self) -> None:
+        """Automatically generate a coarse tissue mask for the current modality and show it as editable polygons."""
+        from image2image_reg.utils.mask import generate_tissue_mask, mask_to_polygons
+
+        modality = self.current_modality
+        if not modality:
+            return
+        if len(self.mask_layer.data) and not hp.confirm(
+            self, "Replace the current shapes with an automatically generated mask?", "Replace shapes"
+        ):
+            return
+        reader = self._parent.data_model.get_wrapper().get_reader_for_path(modality.path)
+        image, (resolution, _) = reader.get_thumbnail()
+        mask = generate_tissue_mask(
+            np.asarray(image),
+            is_rgb=reader.is_rgb,
+            expand_px=self.auto_expand.value() / resolution,
+            min_size_px=self.auto_min_size.value() / resolution,
+            smooth_px=self.auto_smooth.value() / resolution,
+        )
+        fraction = mask.mean()
+        if fraction == 0 or fraction > 0.95:
+            hp.toast(
+                self,
+                "Could not generate mask",
+                "No tissue was detected." if fraction == 0 else "The mask covers (almost) the entire image.",
+                icon="warning",
+            )
+            return
+        self.mask_layer.data = [(yx * resolution, "polygon") for yx in mask_to_polygons(mask)]
+        logger.trace(f"Generated mask for modality {modality.name} ({fraction:.1%} of image)")
+
+    # noinspection PyAttributeOutsideInit
+    def make_panel(self) -> QLayout:
+        """Make panel."""
+        layout = super().make_panel()
+        self.auto_expand = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=10_000,
+            step_size=50,
+            value=200,
+            n_decimals=0,
+            suffix=" um",
+            tooltip="Distance by which the mask extends beyond the detected tissue.",
+        )
+        self.auto_min_size = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=10_000,
+            step_size=50,
+            value=500,
+            n_decimals=0,
+            suffix=" um",
+            tooltip="Objects smaller than a square with this side length are removed.",
+        )
+        self.auto_smooth = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=1_000,
+            step_size=10,
+            value=50,
+            n_decimals=0,
+            suffix=" um",
+            tooltip="Amount of smoothing; larger values give coarser masks and merge nearby fragments.",
+        )
+        self.auto_btn = hp.make_btn(
+            self,
+            "Auto-generate mask",
+            func=self.on_auto_generate_mask,
+            tooltip="Generate a coarse tissue mask for the current modality. The shapes can be edited afterwards"
+            " and are associated with the modality using 'Add mask' (or automatically if already masked).",
+        )
+        layout.addRow(hp.make_h_line_with_text("Automatic mask", self))
+        layout.addRow(hp.make_label(self, "Expansion"), self.auto_expand)
+        layout.addRow(hp.make_label(self, "Min. object size"), self.auto_min_size)
+        layout.addRow(hp.make_label(self, "Smoothing"), self.auto_smooth)
+        layout.addRow(self.auto_btn)
+        return layout
+
 
 class CropDialog(ShapesDialog):
     """Mask dialog."""
