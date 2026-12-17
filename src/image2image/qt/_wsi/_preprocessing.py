@@ -35,44 +35,33 @@ def get_methods_for_modality(modality: Modality) -> list[str]:
         "I2RegPreprocessor",
         "OD",
         "ColorfulStandardizer",  # only for RGB
+        "Luminosity",  # only for RGB
+        "BgColorDistance",  # only for RGB
+        "StainFlattener",  # only for RGB
+        "Gray",  # only for RGB
+        "JCDist",  # only for RGB
+        "ColorDeconvolver",  # only for RGB
+        "HEDeconvolution",  # only for RGB
+        "ChannelGetter",
+        "MaxIntensityProjection",
+    ]
+    rgb_only = [
+        "ColorfulStandardizer",
         "Luminosity",
         "BgColorDistance",
         "StainFlattener",
         "Gray",
-        "ChannelGetter (no preview)",
-        "HEDeconvolution (no preview)",  # only for RGB
-        "HEPreprocessing (no preview)",  # only for RGB
-        "MaxIntensityProjection (no preview)",
+        "JCDist",
+        "ColorDeconvolver",
+        "HEDeconvolution",
     ]
-    # if not rgb, remove a couple of options
     to_pop = []
+    # if not rgb, remove a couple of options
     if len(modality.channel_names) != 3 and "R" not in modality.channel_names:
-        to_pop.extend(
-            [
-                "ColorfulStandardizer",
-                "Luminosity",
-                "BgColorDistance",
-                "StainFlattener",
-                "Gray",
-                "HEDeconvolution (no preview)",
-                "HEPreprocessing (no preview)",
-            ]
-        )
+        to_pop.extend(rgb_only)
+    # the other methods are image2image-valis processors
     if not STATE.allow_valis:
-        to_pop.extend(
-            [
-                "OD",
-                "ColorfulStandardizer",
-                "Luminosity",
-                "BgColorDistance",
-                "StainFlattener",
-                "Gray",
-                "ChannelGetter (no preview)",
-                "HEDeconvolution (no preview)",
-                "HEPreprocessing (no preview)",
-                "MaxIntensityProjection (no preview)",
-            ]
-        )
+        to_pop.extend(options[2:])
     for option in set(to_pop):
         _maybe_pop(option)
     return options
@@ -206,7 +195,7 @@ class PreprocessingDialog(QtFramelessTool):
         hp.disable_widgets(
             self.channel_table,
             self.filter_by_channel,
-            disabled=self.method.currentText() not in ["I2RegPreprocessor", "MaxIntensityProjection (no preview)"],
+            disabled=self.method.currentText() not in ["I2RegPreprocessor", "MaxIntensityProjection"],
         )
 
     @qdebounced(timeout=500, leading=False)
@@ -229,13 +218,9 @@ class PreprocessingDialog(QtFramelessTool):
 
         with self.setting_config():
             self._title_label.setText(f"{self.modality.name}")
-            method = {
-                None: "NoProcessing",
-                "None": "NoProcessing",
-                "ChannelGetter": "ChannelGetter (no preview)",
-                "HEPreprocessing": "HEPreprocessing (no preview)",
-                "MaxIntensityProjection": "MaxIntensityProjection (no preview)",
-            }.get(self.preprocessing.method, self.preprocessing.method)
+            method = {None: "NoProcessing", "None": "NoProcessing"}.get(
+                self.preprocessing.method, self.preprocessing.method
+            )
             # keep a saved method visible even if it's not offered for this modality, so that it's not overwritten
             if self.method.findText(method) == -1:
                 self.method.addItem(method)
@@ -283,11 +268,7 @@ class PreprocessingDialog(QtFramelessTool):
             return
         image_type = self.type_choice_toggle.value.lower()
         background_subtract = self.background_toggle.value.lower()
-        method = self.method.currentText()
-        if "(no preview)" in method:
-            method = method.split(" (no preview)")[0]
-            logger.warning(f"Method {method} does not support previewing.")
-        self.preprocessing.method = method
+        self.preprocessing.method = self.method.currentText()
         self.preprocessing.image_type = {"brightfield": "BF", "fluorescence": "FL"}[image_type]
         self.preprocessing.background_subtract = background_subtract
         self.preprocessing.contrast_enhance = self.contrast_check.isChecked()

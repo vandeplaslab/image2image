@@ -9,7 +9,7 @@ from image2image_reg.models import Modality, Preprocessing
 from image2image.config import STATE
 from image2image.qt._wsi._preprocessing import PreprocessingDialog, get_methods_for_modality
 
-RGB_ONLY = ["ColorfulStandardizer", "HEDeconvolution (no preview)", "HEPreprocessing (no preview)"]
+RGB_ONLY = ["ColorfulStandardizer", "HEDeconvolution", "JCDist", "ColorDeconvolver"]
 
 
 def _make_modality(channel_names: list[str] | None = None, **kwargs) -> Modality:
@@ -50,7 +50,15 @@ def test_methods_filtered_for_non_rgb(allow_valis) -> None:
     """RGB-only methods are not offered for multi-channel images."""
     methods = get_methods_for_modality(_make_modality())
     assert not set(RGB_ONLY) & set(methods)
-    assert "MaxIntensityProjection (no preview)" in methods
+    assert "MaxIntensityProjection" in methods
+    assert "ChannelGetter" in methods
+
+
+def test_rgb_methods_offered_for_rgb(allow_valis) -> None:
+    """RGB images are offered every image2image-valis processor."""
+    methods = get_methods_for_modality(_make_modality(["R", "G", "B"]))
+    assert set(RGB_ONLY) <= set(methods)
+    assert "HEPreprocessing" not in methods
 
 
 def test_methods_filtered_without_valis(monkeypatch) -> None:

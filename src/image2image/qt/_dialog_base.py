@@ -615,7 +615,7 @@ class BasePluginMixin(ImageViewMixin):
     def on_open_valis(*args: str) -> None:
         """Open valis application."""
         if not STATE.allow_valis:
-            logger.error("Valis and/or pyvips is not installed on this machine.")
+            logger.error("image2image-valis is not installed on this machine.")
         #     hp.warn_pretty(
         #     None,
         #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",

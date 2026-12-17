@@ -433,7 +433,7 @@ class ValisConfig(SingleAppConfig):
 
     # Valis options
     feature_detector: str = Field(
-        "vsgg",
+        "vsvgg",
         title="Feature detector",
         description="Feature detector.",
         json_schema_extra={
@@ -460,6 +460,14 @@ class ValisConfig(SingleAppConfig):
         False,
         title="Allow non-rigid",
         description="Allow non-rigid.",
+        json_schema_extra={
+            "in_app": True,
+        },
+    )
+    non_rigid_method: str = Field(
+        "deepflow",
+        title="Non-rigid method",
+        description="Non-rigid registration method.",
         json_schema_extra={
             "in_app": True,
         },

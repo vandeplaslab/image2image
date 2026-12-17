@@ -115,7 +115,6 @@ def test_window_wsi_loads_project(
     project_dir = tmp_path / "project.wsireg"
     project_dir.mkdir()
     loaded: list[str | Path] = []
-    monkeypatch.setenv("I2REG_ENABLE_VALIS", "1")
     monkeypatch.setattr(plugin_class, "_on_load_from_project", lambda _self, path: loaded.append(path))
 
     window = window_class(None, run_check_version=False, project_dir=project_dir)

@@ -14,7 +14,7 @@ from qtextra.config import THEMES
 from qtextra.queue.queue_widget import QUEUE
 from qtextra.queue.task import Task
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QWidget
+from qtpy.QtWidgets import QComboBox, QWidget
 
 from image2image import __version__
 from image2image.config import STATE, ValisConfig, get_valis_config
@@ -30,6 +30,13 @@ if ty.TYPE_CHECKING:
     from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.valis import ValisReg
+
+
+def _set_choice(combo: QComboBox, value: str) -> None:
+    """Select `value`, adding it first when it is not listed (e.g. a torch method), so saving keeps it."""
+    if combo.findText(value) == -1:
+        combo.addItem(value)
+    combo.setCurrentText(value)
 
 
 def make_registration_task(
@@ -200,7 +207,8 @@ class ImageValisPlugin(ImageWsiPluginWidget):
 
     def _setup_ui(self):
         """Create panel."""
-        from image2image_reg.enums import ValisDetectorMethod, ValisMatcherMethod
+        from image2image_reg.enums import ValisDetectorMethod, ValisMatcherMethod, ValisNonRigidMethod
+        from image2image_reg.valis.utilities import available_options
 
         self._setup_statusbar_widgets()
         self.view = self._make_image_view(
@@ -240,17 +248,19 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             func=self.on_set_reference,
         )
 
+        # methods that need torch (DISK, DeDoDe, LightGlue, SuperGlue, RAFT) are only listed when it is installed
         self.feature_choice = hp.make_combobox(
             self,
-            ty.get_args(ValisDetectorMethod),
+            available_options(ty.get_args(ValisDetectorMethod)),
             tooltip="Feature detection method when performing feature matching between adjacent images.",
             value=self.CONFIG.feature_detector,
         )
         self.matcher_choice = hp.make_combobox(
             self,
-            ty.get_args(ValisMatcherMethod),
-            tooltip="Feature matching method when performing feature matching between adjacent images.",
-            value=self.CONFIG.feature_matcher,
+            available_options(ty.get_args(ValisMatcherMethod)),
+            tooltip="Feature matching method when performing feature matching between adjacent images. 'ransac' and"
+            " 'gms' filter the matches of the feature detector; the other methods match the images again.",
+            value=self.CONFIG.feature_matcher.lower(),
         )
         self.reflection_check = hp.make_checkbox(
             self,
@@ -264,7 +274,15 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             "",
             tooltip="Perform non-rigid registration (using deformable field).",
             value=self.CONFIG.allow_non_rigid,
+            func=self._on_toggle_non_rigid,
         )
+        self.non_rigid_choice = hp.make_combobox(
+            self,
+            available_options(ty.get_args(ValisNonRigidMethod)),
+            tooltip="Non-rigid registration method.",
+            value=self.CONFIG.non_rigid_method,
+        )
+        self._on_toggle_non_rigid()
         self.micro_check = hp.make_checkbox(
             self,
             "",
@@ -320,6 +338,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         self.registration_settings.addRow(hp.make_label(self, "Feature matcher"), self.matcher_choice)
         self.registration_settings.addRow(hp.make_label(self, "Check for reflection"), self.reflection_check)
         self.registration_settings.addRow(hp.make_label(self, "Non-rigid registration"), self.non_rigid_check)
+        self.registration_settings.addRow(hp.make_label(self, "Non-rigid method"), self.non_rigid_choice)
         self.registration_settings.addRow(hp.make_label(self, "Refine registration"), self.micro_check)
         self.registration_settings.addRow(hp.make_label(self, "Fraction"), self.micro_fraction)
         side_layout.addRow(self.registration_settings)
@@ -339,6 +358,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         layout.addWidget(self.view.widget, stretch=True)
         layout.addWidget(hp.make_v_line())
         layout.addWidget(side_widget)
+
+    def _on_toggle_non_rigid(self, _: ty.Any = None) -> None:
+        """Enable the non-rigid method only when non-rigid registration is enabled."""
+        self.non_rigid_choice.setEnabled(self.non_rigid_check.isChecked())
 
     def on_set_reference(self) -> None:
         """Set reference on the model."""
@@ -426,10 +449,11 @@ class ImageValisPlugin(ImageWsiPluginWidget):
                     self._registration_model = project
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
-                    self.feature_choice.setCurrentText(project.feature_detector)
-                    self.matcher_choice.setCurrentText(project.feature_matcher.lower())
+                    _set_choice(self.feature_choice, project.feature_detector)
+                    _set_choice(self.matcher_choice, project.feature_matcher.lower())
                     self.reflection_check.setChecked(project.check_for_reflections)
                     self.non_rigid_check.setChecked(project.non_rigid_registration)
+                    _set_choice(self.non_rigid_choice, project.non_rigid_method)
                     self.micro_check.setChecked(project.micro_registration)
                     self.micro_fraction.setValue(project.micro_registration_fraction)
                     paths = [modality.path for modality in project.modalities.values()]
@@ -529,14 +553,16 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             allow_micro=self.micro_check.isChecked(),
             micro_fraction=self.micro_fraction.value(),
             allow_non_rigid=self.non_rigid_check.isChecked(),
+            non_rigid_method=self.non_rigid_choice.currentText(),
         )
         self.registration_model.check_for_reflections = self.CONFIG.check_reflection
         self.registration_model.micro_registration = self.CONFIG.allow_micro
         self.registration_model.micro_registration_fraction = self.CONFIG.micro_fraction
         self.registration_model.non_rigid_registration = self.CONFIG.allow_non_rigid
+        self.registration_model.non_rigid_method = self.CONFIG.non_rigid_method
         # set detector and matcher method
         self.registration_model.feature_detector = self.CONFIG.feature_detector
-        self.registration_model.feature_matcher = self.CONFIG.feature_matcher.upper()
+        self.registration_model.feature_matcher = self.CONFIG.feature_matcher
 
         # set reference
         reference = self.reference_choice.currentText()

@@ -1,10 +1,9 @@
-"""Valis hook."""
+"""image2image-valis hook (Valis registration)."""
 
 from koyo.system import is_installed
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
-HAS_VALIS = is_installed("valis") and is_installed("pyvips")
-
-if HAS_VALIS:
-    datas = [] + collect_data_files("valis") + collect_data_files("pyvips") + collect_data_files("jpype")
-    hiddenimports = ["valis", "pyvips", "jpype"]
+if is_installed("image2image_valis"):
+    # extractors, matchers and non-rigid methods are imported only when selected
+    hiddenimports = collect_submodules("image2image_valis")
+    datas = copy_metadata("image2image-valis")
