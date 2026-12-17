@@ -261,6 +261,8 @@ class ShapesDialog(QtFramelessTool):
         reader = wrapper.get_reader_for_path(modality.path)
         polygon = getattr(modality.preprocessing, f"{self.MASK_OR_CROP}_polygon")
         bbox = getattr(modality.preprocessing, f"{self.MASK_OR_CROP}_bbox")
+        # masks are stored in pixels, crops in micrometers
+        scale = reader.resolution if self.MASK_OR_CROP == "mask" else 1.0
         if polygon is None:
             if bbox is None:
                 return []
@@ -270,8 +272,7 @@ class ShapesDialog(QtFramelessTool):
                 bottom = top + height
                 data.append(
                     (
-                        np.asarray([(top, left), (top, right), (bottom, right), (bottom, left)])
-                        * (reader.resolution if self.MASK_OR_CROP == "mask" else 1.0),
+                        np.asarray([(top, left), (top, right), (bottom, right), (bottom, left)]) * scale,
                         "rectangle",
                     )
                 )
@@ -280,7 +281,7 @@ class ShapesDialog(QtFramelessTool):
         yx = polygon.xy
         if isinstance(yx, list):
             for xy in yx:
-                data.append((np.asarray(xy[:, ::-1]) * reader.resolution, "polygon"))
+                data.append((np.asarray(xy[:, ::-1]) * scale, "polygon"))
         return data
 
     def _transform_to_preprocessing(
