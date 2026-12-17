@@ -109,6 +109,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
 
         # add extra actions
         QUEUE.add_action("Open in viewer", self.on_open_task_in_viewer, "viewer")
+        QUEUE.add_action("Open in viewer", self.on_reopen_task, "valis" if self.IS_VALIS else "elastix")
 
     @staticmethod
     def _setup_config() -> None:
@@ -890,6 +891,24 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
     ) -> None:
         """Hide other modalities."""
         self.on_hide_not_previewed_modalities()
+
+    def on_reopen_task(self, task: Task) -> None:
+        """Reopen task."""
+        if not task.metadata:
+            return
+        project_dir = Path(task.metadata.get("project_dir", ""))
+        if not project_dir.exists():
+            logger.warning(f"Project directory {project_dir} does not exist.")
+            return
+        if not self.registration_model or self.registration_model.project_dir != project_dir:
+            if not hp.confirm(
+                self,
+                f"Do you want to reopen the project from {hp.hyper(project_dir)}?"
+                f"<br><br>Note: This will close the current project.",
+                "Reopen project",
+            ):
+                return
+        self._on_load_from_project(project_dir)
 
     def on_open_task_in_viewer(self, task: Task) -> None:
         """Open task in a viewer."""
