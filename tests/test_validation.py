@@ -423,7 +423,8 @@ def test_real_elastix_bspline_chain(tmp_path: Path) -> None:
     session = ValidationSession(fixed=fixed, moving=moving, candidates=[candidate])
     loaded = load_validation_transform(candidate, session)
     points = np.array([[20, 20], [30, 40], [60, 20]], dtype=float)
-    expected = np.array([spline.TransformPoint(tuple(point)) for point in points]) + [4, 2]
+    # maps of one elastix run compose like transformix, T1(T0(x)): the affine (x + 4, y + 2) first, then the spline
+    expected = np.array([spline.TransformPoint(tuple(point + [4, 2])) for point in points])
     np.testing.assert_allclose(loaded.map_points(points), expected, atol=1e-10)
     maps, _ = deformation_maps(loaded, analysis_grid(session), moving.geometry)
     assert np.ptp(maps["jacobian"][maps["valid"]]) > 0
