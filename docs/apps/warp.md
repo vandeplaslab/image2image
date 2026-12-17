@@ -31,13 +31,14 @@ Launch it with `i2i --tool warp`, from the launcher or from the `Apps` menu of a
 outlier rejection as the fiducial workflow of image2image-reg. Detected landmarks replace the current ones (you will be
 asked to confirm if there are any) and can then be edited like any other point.
 
-Detection uses the first channel (or the RGB image) and reads the files from disk, so it ignores channel selection
-and the initial rotation or flip of the moving image. It cannot match a mirrored image; place those landmarks by hand.
+Detection uses the channel selected in `Detection settings` (RGB images use all three colors) and reads the files from
+disk, so it ignores the initial rotation or flip of the moving image. It cannot match a mirrored image; place those
+landmarks by hand. The `Generate fiducials...` button of the Fiducials App is not shown, as detection replaces it.
 
 ### Detection settings
 
 The `Detection settings` panel holds the detection parameters. When detection fails, the panel opens and the error
-message suggests which settings to change.
+message suggests which settings to change. The settings and the selected `Model` are remembered between sessions.
 
 - `Detector` - `sift` (slower, more robust) or `orb` (faster).
 - `Matcher` - how features are paired between the images.
@@ -47,9 +48,12 @@ message suggests which settings to change.
       images that look different.
 - `Selection` - `neighborhood` keeps matches that agree with their neighbors and tolerates local deformation; `ransac`
   keeps matches that agree with one global linear transform.
-- `Fixed image` and `Moving image` - how each image is converted to grayscale: `intensity` (as is), `invert` (for
-  example to match a brightfield image with a fluorescence image) or `hematoxylin` (the nuclear stain of RGB H&E
-  images).
+- `Fixed channel` and `Moving channel` - the channel of each image used for detection. Pick channels that show the
+  same structures, for example DAPI in both images. The choice is reselected for other images that have a channel with
+  the same name.
+- `Fixed preprocessing` and `Moving preprocessing` - how each image is converted to grayscale: `intensity` (as is),
+  `invert` (for example to match a brightfield image with a fluorescence image) or `hematoxylin` (the nuclear stain of
+  RGB H&E images).
 - `Resolution` - longest side of the downsampled images used for detection. Higher values find finer features but are
   slower.
 - `Max features` - maximum number of features detected in each image.
@@ -60,8 +64,8 @@ message suggests which settings to change.
 
 | Error | What to try |
 | --- | --- |
-| Too few usable keypoints | Higher `Resolution`, more `Max features`, different preprocessing |
-| Too few candidate matches | Similar-looking preprocessing for both images, `mutual` matcher or higher `Match ratio`, lower `Min matches` |
+| Too few usable keypoints | Higher `Resolution`, more `Max features`, a different channel or preprocessing |
+| Too few candidate matches | Channels that show the same structures, similar-looking preprocessing for both images, `mutual` matcher or higher `Match ratio`, lower `Min matches` |
 | Too few matches supported the linear fit | Larger `RANSAC threshold`, lower `Min matches`, `ransac` selection |
 | Insufficient spatial coverage | Higher `Resolution`, more `Max features` |
 

@@ -879,6 +879,107 @@ class RegisterConfig(SingleAppConfig):
         return ViewerOrientation(value)
 
 
+class WarpConfig(RegisterConfig):
+    """Configuration for the landmark warp app, which extends the register app."""
+
+    USER_CONFIG_FILENAME = "config.warp.json"
+
+    warp_model: str = Field(
+        "affine (linear)",
+        title="Model",
+        description="Transformation model fitted to the landmarks.",
+        json_schema_extra={"in_app": False},
+    )
+    detector: str = Field(
+        "sift",
+        title="Detector",
+        description="Feature detector used for landmark detection.",
+        json_schema_extra={"in_app": False},
+    )
+    matcher: str = Field(
+        "ratio",
+        title="Matcher",
+        description="How features are paired between the images.",
+        json_schema_extra={"in_app": False},
+    )
+    match_ratio: float = Field(
+        0.8,
+        ge=0.5,
+        le=0.99,
+        title="Match ratio",
+        description="Ratio test threshold.",
+        json_schema_extra={"in_app": False},
+    )
+    selection: str = Field(
+        "neighborhood",
+        title="Selection",
+        description="How refined matches are filtered.",
+        json_schema_extra={"in_app": False},
+    )
+    preprocessing_fixed: str = Field(
+        "intensity",
+        title="Fixed preprocessing",
+        description="How the fixed image is converted to grayscale for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    preprocessing_moving: str = Field(
+        "intensity",
+        title="Moving preprocessing",
+        description="How the moving image is converted to grayscale for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    channel_fixed: str = Field(
+        "",
+        title="Fixed channel",
+        description="Name of the fixed image channel used for detection, if the image has it.",
+        json_schema_extra={"in_app": False},
+    )
+    channel_moving: str = Field(
+        "",
+        title="Moving channel",
+        description="Name of the moving image channel used for detection, if the image has it.",
+        json_schema_extra={"in_app": False},
+    )
+    max_side: int = Field(
+        2048,
+        title="Resolution",
+        description="Longest side of the downsampled images used for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    max_features: int = Field(
+        5000,
+        ge=100,
+        le=50000,
+        title="Max features",
+        description="Maximum number of features detected in each image.",
+        json_schema_extra={"in_app": False},
+    )
+    ransac_threshold: float = Field(
+        4.0,
+        ge=1.0,
+        le=50.0,
+        title="RANSAC threshold",
+        description="Largest distance for a match to agree with the linear transform.",
+        json_schema_extra={"in_app": False},
+    )
+    min_inliers: int = Field(
+        10,
+        ge=3,
+        le=100,
+        title="Min matches",
+        description="Minimum number of matches that must agree with the linear transform.",
+        json_schema_extra={"in_app": False},
+    )
+    max_landmarks: int = Field(
+        100,
+        ge=3,
+        le=500,
+        title="Max landmarks",
+        description="Maximum number of detected landmark pairs.",
+        json_schema_extra={"in_app": False},
+    )
+
+
 STATE = State()
 
 APP_CONFIG: Config | None = None
@@ -956,6 +1057,17 @@ def get_register_config() -> RegisterConfig:
     if REGISTER_CONFIG is None:
         REGISTER_CONFIG = RegisterConfig(_auto_load=True)  # type: ignore[call-arg]
     return REGISTER_CONFIG
+
+
+WARP_CONFIG: WarpConfig | None = None
+
+
+def get_warp_config() -> WarpConfig:
+    """Get Landmark Warp config."""
+    global WARP_CONFIG
+    if WARP_CONFIG is None:
+        WARP_CONFIG = WarpConfig(_auto_load=True)  # type: ignore[call-arg]
+    return WARP_CONFIG
 
 
 VALIS_CONFIG: ValisConfig | None = None

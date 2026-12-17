@@ -23,6 +23,7 @@ from skimage.transform import AffineTransform
 from superqt.utils import create_worker
 
 from image2image import __version__
+from image2image.config import WarpConfig, get_warp_config
 from image2image.qt._register._fiducials import FiducialsDialog
 from image2image.qt.dialog_register import ImageRegistrationPlugin, ImageRegistrationWindow
 from image2image.utils.utilities import PIXEL_UNITS, get_colormap
@@ -40,6 +41,7 @@ MODELS: dict[str, tuple[str, str | None]] = {
     "bspline (non-linear)": ("affine", "bspline"),
 }
 PREPROCESSING = ["intensity", "invert", "hematoxylin"]
+RESOLUTIONS = ["1024", "2048", "4096"]
 NO_PREVIEW = "Place or detect at least 3 landmark pairs to preview the registration."
 # Error text from the image2image-reg fiducial workflow -> what users can change to fix it.
 _ADJUST_FIT = (
@@ -50,12 +52,12 @@ _DETECTION_HINTS = (
     (
         "usable keypoints",
         "Too few features were found in the fixed image. Try a higher <b>Resolution</b>, more <b>Max features</b>"
-        " or a different <b>Fixed image</b> preprocessing.",
+        " or a different <b>Fixed channel</b> or <b>Fixed preprocessing</b>.",
     ),
     (
         "candidate matches",
-        "The images do not look alike to the detector. Make them look similar with the <b>Fixed image</b> and"
-        " <b>Moving image</b> preprocessing (for example <b>invert</b> a fluorescence image to match a brightfield"
+        "The images do not look alike to the detector. Pick channels that show the same structures and make them look"
+        " similar with the <b>Fixed preprocessing</b> and <b>Moving preprocessing</b> (for example <b>invert</b> a fluorescence image to match a brightfield"
         " image, or <b>hematoxylin</b> for H&E), use the <b>mutual</b> matcher or a higher <b>Match ratio</b>, or"
         " lower <b>Min matches</b>.",
     ),
@@ -126,24 +128,29 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
     _raster_preview: bool = False
     _preview_scale: float = 1.0
     _worker: ty.Any = None
+    CONFIG: WarpConfig
 
     # noinspection PyAttributeOutsideInit
     def _setup_ui(self) -> None:
         """Create panel and add the warp controls below the transformation controls."""
+        # the warp app keeps its own settings; the base class assigns the register config before calling this
+        self.CONFIG = get_warp_config()
         super()._setup_ui()
+        self.guess_btn.hide()  # outline-based fiducials are replaced by landmark detection
         side_widget = self.fiducials_btn.parentWidget()
         layout: QFormLayout = side_widget.layout()  # type: ignore[assignment]
 
         self.model_choice = hp.make_combobox(
             side_widget,
             list(MODELS),
+            value=self.CONFIG.warp_model,
             tooltip="Transformation model, refitted after every landmark change.<br>"
             "<b>affine (linear)</b> - translation, rotation, scaling and shearing, needs 3+ pairs.<br>"
             "<b>similarity (linear)</b> - translation, rotation and uniform scaling only.<br>"
             "<b>tps (non-linear)</b> - affine plus thin-plate spline, passes (almost) exactly through every"
             " landmark, needs 3+ pairs.<br>"
             "<b>bspline (non-linear)</b> - affine plus a smooth B-spline grid, needs 24+ pairs spread over the image.",
-            func=self.on_run,
+            func=[self.on_run, self._save_settings],
         )
         self.detect_btn = hp.make_btn(
             side_widget,
@@ -195,97 +202,134 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         )
         self.as_uint8.setToolTip("Not used by the warp export, which keeps the original data type.")
         hp.disable_widgets(self.as_uint8, disabled=True)
+        self._moving_widget.dataset_choice.currentTextChanged.connect(self._update_channel_choices)
 
     def _make_detection_settings(self, parent: QWidget) -> ty.Any:
-        """Create the collapsible panel with the landmark detection parameters."""
+        """Create the collapsible panel with the landmark detection parameters, initialized from the config."""
+        config = self.CONFIG
+        save = self._save_settings
         self.detector_choice = hp.make_combobox(
             parent,
             ["sift", "orb"],
+            value=config.detector,
             tooltip="Feature detector. <b>sift</b> is slower but more robust, <b>orb</b> is faster.",
+            func=save,
         )
         self.matcher_choice = hp.make_combobox(
             parent,
             ["ratio", "mutual"],
+            value=config.matcher,
             tooltip="How features are paired between the images.<br>"
             "<b>ratio</b> - keep a match only if it is clearly better than the second-best match (see Match ratio).<br>"
             "<b>mutual</b> - keep a match only if both features are each other's best match. Often finds more matches"
             " between images that look different.",
-            func=self._on_matcher_changed,
+            func=[self._on_matcher_changed, save],
         )
         self.ratio_spin = hp.make_double_spin_box(
             parent,
             minimum=0.5,
             maximum=0.99,
             step_size=0.05,
-            value=0.8,
+            value=config.match_ratio,
             n_decimals=2,
             tooltip="Ratio test threshold. Higher values keep more (but less reliable) matches.",
+            func=save,
         )
         self.selection_choice = hp.make_combobox(
             parent,
             ["neighborhood", "ransac"],
+            value=config.selection,
             tooltip="How refined matches are filtered.<br>"
             "<b>neighborhood</b> - keep matches that agree with their neighbors, which tolerates local deformation.<br>"
             "<b>ransac</b> - keep matches that agree with one global linear transform.",
+            func=save,
+        )
+        channel_tooltip = (
+            "Channel of the {} image used for detection. RGB images use all three colors. The choice is remembered"
+            " and reused for images that have a channel with the same name."
+        )
+        self.fixed_channel_choice = hp.make_combobox(
+            parent, tooltip=channel_tooltip.format("fixed"), func=lambda text: self._on_channel_changed("fixed", text)
+        )
+        self.moving_channel_choice = hp.make_combobox(
+            parent, tooltip=channel_tooltip.format("moving"), func=lambda text: self._on_channel_changed("moving", text)
+        )
+        preprocessing_tooltip = (
+            "How the {} image is converted to grayscale for detection.<br>"
+            "<b>intensity</b> - as is (RGB images are averaged).<br>"
+            "<b>invert</b> - dark features become bright, e.g. to match brightfield with fluorescence.<br>"
+            "<b>hematoxylin</b> - nuclear stain of RGB H&E images."
         )
         self.fixed_preprocessing = hp.make_combobox(
             parent,
             PREPROCESSING,
-            tooltip="How the fixed image is converted to grayscale for detection.<br>"
-            "<b>intensity</b> - as is (RGB images are averaged).<br>"
-            "<b>invert</b> - dark features become bright, e.g. to match brightfield with fluorescence.<br>"
-            "<b>hematoxylin</b> - nuclear stain of RGB H&E images.",
+            value=config.preprocessing_fixed,
+            tooltip=preprocessing_tooltip.format("fixed"),
+            func=save,
         )
         self.moving_preprocessing = hp.make_combobox(
-            parent, PREPROCESSING, tooltip=self.fixed_preprocessing.toolTip().replace("fixed", "moving")
+            parent,
+            PREPROCESSING,
+            value=config.preprocessing_moving,
+            tooltip=preprocessing_tooltip.format("moving"),
+            func=save,
         )
         self.max_side_choice = hp.make_combobox(
             parent,
-            ["1024", "2048", "4096"],
-            value="2048",
+            RESOLUTIONS,
+            value=str(config.max_side),
             tooltip="Longest side (pixels) of the downsampled images used for detection. Refinement uses 4x more."
             " Higher values find finer features but are slower.",
+            func=save,
         )
         self.max_features_spin = hp.make_int_spin_box(
             parent,
             minimum=100,
             maximum=50000,
             step_size=500,
-            value=5000,
+            value=config.max_features,
             tooltip="Maximum number of features detected in each image.",
+            func=save,
         )
         self.ransac_threshold_spin = hp.make_double_spin_box(
             parent,
             minimum=1.0,
             maximum=50.0,
             step_size=1.0,
-            value=4.0,
+            value=config.ransac_threshold,
             n_decimals=1,
             suffix=" px",
             tooltip="Largest distance (in detection pixels) for a match to agree with the linear transform. Increase"
             " it if the tissue is deformed.",
+            func=save,
         )
         self.min_inliers_spin = hp.make_int_spin_box(
             parent,
             minimum=3,
             maximum=100,
-            value=10,
+            value=config.min_inliers,
             tooltip="Minimum number of matches that must agree with the linear transform.",
+            func=save,
         )
         self.max_landmarks = hp.make_int_spin_box(
             parent,
             minimum=3,
             maximum=500,
-            value=100,
+            value=config.max_landmarks,
             tooltip="Maximum number of detected landmark pairs, spread over the image.",
+            func=save,
         )
+        self._on_matcher_changed(self.matcher_choice.currentText())
+        self._update_channel_choices()
         settings = hp.make_advanced_collapsible(parent, "Detection settings", allow_checkbox=False, allow_icon=False)
         settings.addRow(hp.make_label(parent, "Detector"), self.detector_choice)
         settings.addRow(hp.make_label(parent, "Matcher"), self.matcher_choice)
         settings.addRow(hp.make_label(parent, "Match ratio"), self.ratio_spin)
         settings.addRow(hp.make_label(parent, "Selection"), self.selection_choice)
-        settings.addRow(hp.make_label(parent, "Fixed image"), self.fixed_preprocessing)
-        settings.addRow(hp.make_label(parent, "Moving image"), self.moving_preprocessing)
+        settings.addRow(hp.make_label(parent, "Fixed channel"), self.fixed_channel_choice)
+        settings.addRow(hp.make_label(parent, "Fixed preprocessing"), self.fixed_preprocessing)
+        settings.addRow(hp.make_label(parent, "Moving channel"), self.moving_channel_choice)
+        settings.addRow(hp.make_label(parent, "Moving preprocessing"), self.moving_preprocessing)
         settings.addRow(hp.make_label(parent, "Resolution"), self.max_side_choice)
         settings.addRow(hp.make_label(parent, "Max features"), self.max_features_spin)
         settings.addRow(hp.make_label(parent, "RANSAC threshold"), self.ransac_threshold_spin)
@@ -295,6 +339,49 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
 
     def _on_matcher_changed(self, value: str) -> None:
         hp.disable_widgets(self.ratio_spin, disabled=value != "ratio")
+
+    def _save_settings(self, _value: ty.Any = None) -> None:
+        """Save the model and detection settings to the warp config."""
+        self.CONFIG.update(
+            warp_model=self.model_choice.currentText(),
+            detector=self.detector_choice.currentText(),
+            matcher=self.matcher_choice.currentText(),
+            match_ratio=self.ratio_spin.value(),
+            selection=self.selection_choice.currentText(),
+            preprocessing_fixed=self.fixed_preprocessing.currentText(),
+            preprocessing_moving=self.moving_preprocessing.currentText(),
+            max_side=int(self.max_side_choice.currentText()),
+            max_features=self.max_features_spin.value(),
+            ransac_threshold=self.ransac_threshold_spin.value(),
+            min_inliers=self.min_inliers_spin.value(),
+            max_landmarks=self.max_landmarks.value(),
+        )
+
+    def _on_channel_changed(self, which: str, name: str) -> None:
+        """Remember the channel the user picked, so it is reselected for images that have it."""
+        if name:
+            self.CONFIG.update(**{f"channel_{which}": name})
+
+    def _update_channel_choices(self, _value: ty.Any = None) -> None:
+        """List the channels of the current fixed and moving images, reselecting the remembered ones."""
+        for combo, reader, remembered in (
+            (self.fixed_channel_choice, self.get_current_fixed_reader(), self.CONFIG.channel_fixed),
+            (self.moving_channel_choice, self.get_current_moving_reader(), self.CONFIG.channel_moving),
+        ):
+            names = list(reader.channel_names) if reader is not None else []
+            if reader is not None and reader.is_rgb:
+                names = ["RGB"]
+            current = remembered if remembered in names else (names[0] if names else None)
+            hp.combobox_setter(combo, items=names, set_item=current)
+            hp.disable_widgets(combo, disabled=len(names) < 2)
+
+    @staticmethod
+    def _channel_index(reader: ty.Any, name: str) -> int | None:
+        """Return the index of the named channel, or None for RGB images, which use all colors."""
+        if reader.is_rgb:
+            return None
+        names = list(reader.channel_names)
+        return names.index(name) if name in names else None
 
     def _detection_kwargs(self) -> dict[str, ty.Any]:
         """Return the detection parameters selected in the panel, for ``detect_landmarks``."""
@@ -310,6 +397,24 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             "min_inliers": self.min_inliers_spin.value(),
             "max_landmarks": self.max_landmarks.value(),
         }
+
+    def _on_load_fixed(self, model: ty.Any, channel_list: list[str] | None = None) -> None:
+        super()._on_load_fixed(model, channel_list)
+        self._update_channel_choices()
+
+    def _on_load_moving(self, model: ty.Any, channel_list: list[str] | None = None) -> None:
+        super()._on_load_moving(model, channel_list)
+        self._update_channel_choices()
+
+    def on_close_fixed(self, model: ty.Any) -> None:
+        """Close fixed image and update the channel choices."""
+        super().on_close_fixed(model)
+        self._update_channel_choices()
+
+    def on_close_moving(self, model: ty.Any) -> None:
+        """Close moving image and update the channel choices."""
+        super().on_close_moving(model)
+        self._update_channel_choices()
 
     @property
     def fiducials_dlg(self) -> LandmarkTableDialog:
@@ -555,11 +660,13 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             detect_landmarks,
             FiducialImage(
                 fixed_reader.path,
+                channel=self._channel_index(fixed_reader, self.fixed_channel_choice.currentText()),
                 preprocessing=self.fixed_preprocessing.currentText(),  # type: ignore[arg-type]
                 spacing=(fixed_reader.resolution, fixed_reader.resolution),
             ),
             FiducialImage(
                 moving_reader.path,
+                channel=self._channel_index(moving_reader, self.moving_channel_choice.currentText()),
                 preprocessing=self.moving_preprocessing.currentText(),  # type: ignore[arg-type]
                 spacing=(moving_reader.resolution, moving_reader.resolution),
             ),
@@ -711,6 +818,7 @@ class LandmarkWarpWindow(ImageRegistrationWindow):
     ) -> None:
         """Initialize the window and optionally load an image2image project."""
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir, **kwargs)
+        self.CONFIG = self.plugin.CONFIG  # the base class assigns the register config
         self.setWindowTitle(f"image2image: Landmark Warp App (v{__version__})")
 
     def _setup_ui(self) -> None:

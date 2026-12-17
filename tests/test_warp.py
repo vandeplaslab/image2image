@@ -11,6 +11,8 @@ from image2image_reg.workflows.fiducial import FiducialTransform, fit_landmarks,
 from pytest import MonkeyPatch
 from pytestqt.qtbot import QtBot
 
+from image2image import config
+from image2image.config import WarpConfig
 from image2image.qt import dialog_warp
 from image2image.qt.dialog_warp import (
     READER_CONFIG,
@@ -78,12 +80,26 @@ def test_warp_preview_accepts_napari_multiscale_data() -> None:
 
 
 @pytest.fixture
-def window(qtbot: QtBot, monkeypatch: MonkeyPatch) -> LandmarkWarpWindow:
+def warp_config_dir(tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    """Keep the warp settings out of the user config directory and start from defaults."""
+    monkeypatch.setattr(WarpConfig, "USER_CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config, "WARP_CONFIG", None)
+    return tmp_path
+
+
+def _reader(shape: tuple[int, int], name: str, channels: tuple[str, ...] = ("C01",), rgb: bool = False):
+    return SimpleNamespace(
+        image_shape=shape, resolution=1.0, path=Path(name), channel_names=list(channels), is_rgb=rgb, reader_kws={}
+    )
+
+
+@pytest.fixture
+def window(qtbot: QtBot, monkeypatch: MonkeyPatch, warp_config_dir: Path) -> LandmarkWarpWindow:
     window = LandmarkWarpWindow(None, run_check_version=False)
     qtbot.addWidget(window)
     plugin = window.plugin
-    fixed = SimpleNamespace(image_shape=(160, 200), resolution=1.0, path=Path("fixed.ome.tiff"))
-    moving = SimpleNamespace(image_shape=(170, 220), resolution=1.0, path=Path("moving.ome.tiff"))
+    fixed = _reader((160, 200), "fixed.ome.tiff")
+    moving = _reader((170, 220), "moving.ome.tiff")
     monkeypatch.setattr(plugin, "get_current_fixed_reader", lambda: fixed)
     monkeypatch.setattr(plugin, "get_current_moving_reader", lambda: moving)
     plugin.moving_image_layer = [plugin.view_moving.viewer.add_image(np.ones((170, 220), dtype=np.float32))]
@@ -299,3 +315,82 @@ def test_preview_checkbox_and_description(window: LandmarkWarpWindow, monkeypatc
     plugin._update_layer_points(plugin.moving_points_layer, plugin.moving_points_layer.data[:-1])
     plugin._on_run()
     assert "last complete fit" in plugin.preview_info.text()
+
+
+def test_generate_fiducials_button_is_hidden(window: LandmarkWarpWindow) -> None:
+    assert window.plugin.guess_btn.isHidden()
+
+
+def test_detection_uses_selected_channels(window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
+    plugin = window.plugin
+    fixed = _reader((160, 200), "fixed.ome.tiff", rgb=True, channels=("RGB",))
+    moving = _reader((170, 220), "moving.ome.tiff", channels=("DAPI", "GFP", "CD31"))
+    monkeypatch.setattr(plugin, "get_current_fixed_reader", lambda: fixed)
+    monkeypatch.setattr(plugin, "get_current_moving_reader", lambda: moving)
+    plugin._update_channel_choices()
+    # RGB images are detected on all colors, so there is nothing to choose
+    assert [plugin.fixed_channel_choice.itemText(i) for i in range(plugin.fixed_channel_choice.count())] == ["RGB"]
+    assert not plugin.fixed_channel_choice.isEnabled()
+    assert plugin.moving_channel_choice.currentText() == "DAPI"
+    assert plugin.moving_channel_choice.isEnabled()
+    plugin.moving_channel_choice.setCurrentText("GFP")
+    assert plugin.CONFIG.channel_moving == "GFP"
+
+    calls: list[tuple] = []
+    signal = SimpleNamespace(connect=lambda _callback: None)
+    worker = SimpleNamespace(returned=signal, errored=signal)
+    monkeypatch.setattr(dialog_warp, "create_worker", lambda func, *args, **kwargs: calls.append(args) or worker)
+    monkeypatch.setattr(plugin, "_start_worker", lambda *args: None)
+    plugin.on_detect_landmarks()
+    fixed_image, moving_image = calls[0]
+    assert fixed_image.channel is None
+    assert moving_image.channel == 1
+
+    # the remembered channel is reselected for another image that has it, and ignored otherwise
+    other = _reader((170, 220), "other.ome.tiff", channels=("CD31", "GFP"))
+    monkeypatch.setattr(plugin, "get_current_moving_reader", lambda: other)
+    plugin._update_channel_choices()
+    assert plugin.moving_channel_choice.currentText() == "GFP"
+    assert plugin._channel_index(other, "GFP") == 1
+    single = _reader((170, 220), "single.ome.tiff")
+    monkeypatch.setattr(plugin, "get_current_moving_reader", lambda: single)
+    plugin._update_channel_choices()
+    assert plugin.moving_channel_choice.currentText() == "C01"
+    assert plugin.CONFIG.channel_moving == "GFP"
+
+
+def test_warp_settings_persist(qtbot: QtBot, warp_config_dir: Path, monkeypatch: MonkeyPatch) -> None:
+    window = LandmarkWarpWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    assert window.CONFIG is plugin.CONFIG
+    assert isinstance(plugin.CONFIG, WarpConfig)
+    plugin.model_choice.setCurrentText("bspline (non-linear)")
+    plugin.detector_choice.setCurrentText("orb")
+    plugin.matcher_choice.setCurrentText("mutual")
+    plugin.selection_choice.setCurrentText("ransac")
+    plugin.moving_preprocessing.setCurrentText("invert")
+    plugin.max_side_choice.setCurrentText("4096")
+    plugin.max_features_spin.setValue(10000)
+    plugin.ransac_threshold_spin.setValue(8)
+    plugin.min_inliers_spin.setValue(5)
+    plugin.max_landmarks.setValue(50)
+    assert (warp_config_dir / WarpConfig.USER_CONFIG_FILENAME).exists()
+
+    # a new session reads the saved settings
+    monkeypatch.setattr(config, "WARP_CONFIG", None)
+    restored = LandmarkWarpWindow(None, run_check_version=False)
+    qtbot.addWidget(restored)
+    plugin = restored.plugin
+    assert plugin.model_choice.currentText() == "bspline (non-linear)"
+    assert plugin.detector_choice.currentText() == "orb"
+    assert plugin.matcher_choice.currentText() == "mutual"
+    assert not plugin.ratio_spin.isEnabled()
+    assert plugin.selection_choice.currentText() == "ransac"
+    assert plugin.fixed_preprocessing.currentText() == "intensity"
+    assert plugin.moving_preprocessing.currentText() == "invert"
+    assert plugin._detection_kwargs()["max_side"] == 4096
+    assert plugin.max_features_spin.value() == 10000
+    assert plugin.ransac_threshold_spin.value() == pytest.approx(8)
+    assert plugin.min_inliers_spin.value() == 5
+    assert plugin.max_landmarks.value() == 50
