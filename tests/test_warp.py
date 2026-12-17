@@ -102,6 +102,8 @@ def test_warp_window_fits_and_previews_linear_and_tps(window: LandmarkWarpWindow
     layer = plugin.transformed_moving_image_layer
     assert layer is not None
     np.testing.assert_allclose(layer.affine.affine_matrix, linear_display_affine(plugin.landmark_fit.transform))
+    # the project export (.i2r.json) re-estimates the transform from the landmarks and must get the same matrix
+    np.testing.assert_allclose(plugin.transform_model.compute().params, plugin.transform.params, atol=1e-8)
 
     plugin.nonlinear_choice.setCurrentText("tps")
     plugin._on_run()

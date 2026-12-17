@@ -76,7 +76,7 @@ Point prediction and view synchronization use the linear part of the transformat
 - `Load landmarks...` loads landmarks from a CSV saved by this app or by the fiducial workflow of image2image-reg.
 - `Export project...` saves an image2image project (`.i2r.json`) that can be used in the other apps. This format only
   stores the **linear** part of the transformation, so you will be warned when a nonlinear model is selected. The
-  linear matrix is recomputed from the landmarks, so it can differ slightly from the one shown in the preview.
+  linear part is the same as in the preview and in `Save warp...`.
 - `Export transformed image...` writes the moving image, warped with the full transformation, as a tiled OME-TIFF in
   the `Fixed` image grid. It runs in the background and keeps the original data type.
 
