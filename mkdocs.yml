@@ -83,6 +83,7 @@ nav:
     # - Volume app (not available yet): apps/na.md
   - Registration apps: 
     - Fiducials App: apps/register.md
+    - Landmark Warp app: apps/warp.md
     - Validate app: apps/validate.md
     - Elastix app: apps/elastix.md
     - Serial Sections app: apps/serial.md

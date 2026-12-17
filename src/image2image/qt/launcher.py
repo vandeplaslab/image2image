@@ -109,6 +109,15 @@ class Launcher(QtDialog):
                 ),
                 _make_tile(
                     self,
+                    "Landmark Warp<br>App",
+                    constants.WARP_TEXT,
+                    "warp",
+                    partial(self.on_open_app, Window.on_open_warp),
+                    icon_kws={"color": THEMES.get_hex_color("warning")},
+                    warning=constants.EXPERIMENTAL_WARNING,
+                ),
+                _make_tile(
+                    self,
                     "Elastix<br>App",
                     constants.ELASTIX_TEXT,
                     "elastix",

@@ -59,6 +59,7 @@ update_icon_mapping(
         "viewer": "fa5.eye",
         "elastix": "fa5.images",
         "register": "ei.map-marker-alt",
+        "warp": "mdi6.vector-curve",
         "convert": "fa5s.arrow-alt-circle-right",
         "sync": "fa5s.sync-alt",
         "crop": "fa5s.crop-alt",

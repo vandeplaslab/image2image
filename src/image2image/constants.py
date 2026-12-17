@@ -40,6 +40,7 @@ REGISTRATION_PATH_HELP = (
 
 # to add apps: volume viewer, sync viewer,
 REGISTER_TEXT = "Co-register your imaging modalities using fiducial markers."
+WARP_TEXT = "Detect and edit landmarks, then warp images with linear and thin-plate spline or B-spline models."
 VIEWER_TEXT = "Overlay your imaging modalities."
 CROP_TEXT = "Crop your microscopy data to reduce it's size (handy for Image Fusion)."
 CONVERT_TEXT = "Convert multi-scene CZI images or other formats to OME-TIFF."

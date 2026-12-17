@@ -156,6 +156,10 @@ class FiducialsDialog(QtFramelessTool):
         else:
             logger.debug("No fiducial points to zoom-in on.")
 
+    def _extra_values(self, _row: int) -> list[str]:
+        """Return values for columns that subclasses append to TABLE_CONFIG."""
+        return []
+
     def on_load(self, _evt: ty.Any = None) -> None:
         """On load."""
 
@@ -174,7 +178,7 @@ class FiducialsDialog(QtFramelessTool):
 
         data = []
         for index, row in enumerate(array, start=1):
-            data.append([True, str(index), *map(_str_fmt, row)])
+            data.append([True, str(index), *map(_str_fmt, row), *self._extra_values(index - 1)])
 
         # get the current selection
         model_index = self.table.selectionModel().currentIndex()

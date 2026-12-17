@@ -23,6 +23,7 @@ AvailableTools = ty.Literal[
     "register",
     "registration",
     "fiducials",
+    "warp",
     "viewer",
     "crop",
     "fusion",
@@ -190,6 +191,15 @@ def run(
             from image2image.qt.dialog_register import ImageRegistrationWindow
 
             dlg = ImageRegistrationWindow(  # type: ignore[assignment]
+                None,
+                run_check_version=run_check_version,
+                **kwargs,
+            )
+            dlg.setMinimumSize(1800, 1200)
+        elif tool == "warp":
+            from image2image.qt.dialog_warp import LandmarkWarpWindow
+
+            dlg = LandmarkWarpWindow(  # type: ignore[assignment]
                 None,
                 run_check_version=run_check_version,
                 **kwargs,

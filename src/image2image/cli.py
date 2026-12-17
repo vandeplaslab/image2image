@@ -20,6 +20,7 @@ AVAILABLE_TOOLS = [
     "register",
     "registration",
     "fiducials",
+    "warp",
     "viewer",
     "crop",
     "elastix",
@@ -149,6 +150,7 @@ def cli(
     annotate - edits tissue classes, polygons and label objects with reviewed AI predictions
     viewer - opens a dialog where you can view images, shapes and points data
     fiducials (aliases: registration, register) - manually align images using fiducial markers
+    warp - detect and edit landmarks, then align images with linear and nonlinear (TPS, B-spline) models
     crop - opens a dialog where you can crop (and mask) images
     elastix - opens a dialog where you can co-register whole slide images using i2reg-elastix
     valis - opens a dialog where you can co-register whole-slide images using i2reg-valis

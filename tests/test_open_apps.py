@@ -7,6 +7,7 @@ import pytest
 import image2image.qt._dialog_base as dialog_base
 from image2image.qt.dialog_elastix import ImageElastixPlugin
 from image2image.qt.dialog_register import ImageRegistrationPlugin
+from image2image.qt.dialog_warp import LandmarkWarpPlugin
 
 APPS = {
     "on_open_launcher": "",
@@ -16,6 +17,7 @@ APPS = {
     "on_open_fusion": "fusion",
     "on_open_merge": "merge",
     "on_open_register": "register",
+    "on_open_warp": "warp",
     "on_open_viewer": "viewer",
     "on_open_crop": "crop",
     "on_open_elastix": "elastix",
@@ -27,7 +29,7 @@ APPS = {
 }
 
 
-@pytest.mark.parametrize("plugin_cls", [ImageElastixPlugin, ImageRegistrationPlugin])
+@pytest.mark.parametrize("plugin_cls", [ImageElastixPlugin, ImageRegistrationPlugin, LandmarkWarpPlugin])
 @pytest.mark.parametrize(("method", "app"), APPS.items())
 def test_plugins_can_open_apps(monkeypatch, plugin_cls, method, app) -> None:
     """Plugin widgets (not only windows) can launch other apps with CLI arguments."""
