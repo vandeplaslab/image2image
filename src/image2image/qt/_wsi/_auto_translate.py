@@ -133,7 +133,7 @@ class AutoTranslateDialog(QtDialog):
         """Fit the dialog to the progress report on first show, so it only scrolls when it doesn't fit on the screen."""
         if not self._fitted:
             self._fitted = True
-            hp.fit_window_to_scroll_area(self, self._scroll_area)
+            hp.fit_window_to_scroll_area(self, self._scroll_area, padding=(0, 50))
         super().showEvent(event)
 
     def closeEvent(self, event: QCloseEvent | None = None) -> None:  # type: ignore[override]

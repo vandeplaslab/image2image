@@ -879,9 +879,13 @@ class RegisterConfig(SingleAppConfig):
         return ViewerOrientation(value)
 
 
-class WarpConfig(RegisterConfig):
-    """Configuration for the landmark warp app, which extends the register app."""
+class WarpConfig(BaseConfig):
+    """Model and detection settings of the landmark warp app.
 
+    Other settings (paths, display) are shared with the register app through ``RegisterConfig``.
+    """
+
+    USER_CONFIG_DIR = USER_CONFIG_DIR
     USER_CONFIG_FILENAME = "config.warp.json"
 
     warp_model: str = Field(

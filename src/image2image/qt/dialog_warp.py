@@ -128,13 +128,12 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
     _raster_preview: bool = False
     _preview_scale: float = 1.0
     _worker: ty.Any = None
-    CONFIG: WarpConfig
+    WARP_CONFIG: WarpConfig
 
     # noinspection PyAttributeOutsideInit
     def _setup_ui(self) -> None:
         """Create panel and add the warp controls below the transformation controls."""
-        # the warp app keeps its own settings; the base class assigns the register config before calling this
-        self.CONFIG = get_warp_config()
+        self.WARP_CONFIG = get_warp_config()
         super()._setup_ui()
         self.guess_btn.hide()  # outline-based fiducials are replaced by landmark detection
         side_widget = self.fiducials_btn.parentWidget()
@@ -143,7 +142,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         self.model_choice = hp.make_combobox(
             side_widget,
             list(MODELS),
-            value=self.CONFIG.warp_model,
+            value=self.WARP_CONFIG.warp_model,
             tooltip="Transformation model, refitted after every landmark change.<br>"
             "<b>affine (linear)</b> - translation, rotation, scaling and shearing, needs 3+ pairs.<br>"
             "<b>similarity (linear)</b> - translation, rotation and uniform scaling only.<br>"
@@ -206,7 +205,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
 
     def _make_detection_settings(self, parent: QWidget) -> ty.Any:
         """Create the collapsible panel with the landmark detection parameters, initialized from the config."""
-        config = self.CONFIG
+        config = self.WARP_CONFIG
         save = self._save_settings
         self.detector_choice = hp.make_combobox(
             parent,
@@ -342,7 +341,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
 
     def _save_settings(self, _value: ty.Any = None) -> None:
         """Save the model and detection settings to the warp config."""
-        self.CONFIG.update(
+        self.WARP_CONFIG.update(
             warp_model=self.model_choice.currentText(),
             detector=self.detector_choice.currentText(),
             matcher=self.matcher_choice.currentText(),
@@ -360,13 +359,13 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
     def _on_channel_changed(self, which: str, name: str) -> None:
         """Remember the channel the user picked, so it is reselected for images that have it."""
         if name:
-            self.CONFIG.update(**{f"channel_{which}": name})
+            self.WARP_CONFIG.update(**{f"channel_{which}": name})
 
     def _update_channel_choices(self, _value: ty.Any = None) -> None:
         """List the channels of the current fixed and moving images, reselecting the remembered ones."""
         for combo, reader, remembered in (
-            (self.fixed_channel_choice, self.get_current_fixed_reader(), self.CONFIG.channel_fixed),
-            (self.moving_channel_choice, self.get_current_moving_reader(), self.CONFIG.channel_moving),
+            (self.fixed_channel_choice, self.get_current_fixed_reader(), self.WARP_CONFIG.channel_fixed),
+            (self.moving_channel_choice, self.get_current_moving_reader(), self.WARP_CONFIG.channel_moving),
         ):
             names = list(reader.channel_names) if reader is not None else []
             if reader is not None and reader.is_rgb:
@@ -818,7 +817,6 @@ class LandmarkWarpWindow(ImageRegistrationWindow):
     ) -> None:
         """Initialize the window and optionally load an image2image project."""
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir, **kwargs)
-        self.CONFIG = self.plugin.CONFIG  # the base class assigns the register config
         self.setWindowTitle(f"image2image: Landmark Warp App (v{__version__})")
 
     def _setup_ui(self) -> None:

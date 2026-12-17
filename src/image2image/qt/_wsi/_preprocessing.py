@@ -436,6 +436,17 @@ class PreprocessingDialog(QtFramelessTool):
         self._auto_translate_worker = None
         self._set_auto_translate_busy(False)
 
+    def on_auto_clip(self) -> None:
+        """Select clip intensity from a couple of common values."""
+        menu = hp.make_menu(self)
+        hp.make_menu_from_options(self, menu, ["95%", "99%", "95.5%"], func=self._on_set_clip_intensity)
+        hp.show_below_widget(menu, self.apply_btn)
+
+    def _on_set_clip_intensity(self, intensity: str) -> None:
+        """Set clip intensity."""
+        intensity = float(intensity.strip("%"))
+        self.clip_spin.setValue(intensity)
+
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QFormLayout:
         """Make panel."""
@@ -529,6 +540,15 @@ class PreprocessingDialog(QtFramelessTool):
             " are converted to greyscale instead.",
             func=self.on_update_model,
         )
+        self.auto_clip = hp.make_qta_btn(
+            self,
+            "magic",
+            tooltip="Estimate the upper intensity percentile to use for clipping.",
+            func=self.on_auto_clip,
+            size_preset="normal",
+            standout=True,
+        )
+
         self.channel_table = QtCheckableTableView(
             self, config=self.TABLE_CONFIG, enable_all_check=True, sortable=True, double_click_to_check=True
         )
@@ -696,9 +716,11 @@ class PreprocessingDialog(QtFramelessTool):
         layout.addRow("Image type", self.type_choice_toggle)
         layout.addRow("Histogram equalization", self.equalize_check)
         layout.addRow("Contrast enhancement", self.contrast_check)
+        layout.addRow(
+            "Clip intensity (percentile)", hp.make_h_layout(self.clip_spin, self.auto_clip, stretch_id=(0,), spacing=1)
+        )
         layout.addRow("Background subtraction", self.background_toggle)
         layout.addRow("Invert intensity", self.invert_check)
-        layout.addRow("Clip intensity (percentile)", self.clip_spin)
         layout.addRow(self.channel_table)
         layout.addRow(hp.make_h_layout(self.filter_by_channel, stretch_id=(0,), spacing=1))
         layout.addRow(hp.make_h_line_with_text("Spatial", self))

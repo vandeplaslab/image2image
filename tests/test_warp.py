@@ -334,7 +334,7 @@ def test_detection_uses_selected_channels(window: LandmarkWarpWindow, monkeypatc
     assert plugin.moving_channel_choice.currentText() == "DAPI"
     assert plugin.moving_channel_choice.isEnabled()
     plugin.moving_channel_choice.setCurrentText("GFP")
-    assert plugin.CONFIG.channel_moving == "GFP"
+    assert plugin.WARP_CONFIG.channel_moving == "GFP"
 
     calls: list[tuple] = []
     signal = SimpleNamespace(connect=lambda _callback: None)
@@ -356,15 +356,15 @@ def test_detection_uses_selected_channels(window: LandmarkWarpWindow, monkeypatc
     monkeypatch.setattr(plugin, "get_current_moving_reader", lambda: single)
     plugin._update_channel_choices()
     assert plugin.moving_channel_choice.currentText() == "C01"
-    assert plugin.CONFIG.channel_moving == "GFP"
+    assert plugin.WARP_CONFIG.channel_moving == "GFP"
 
 
 def test_warp_settings_persist(qtbot: QtBot, warp_config_dir: Path, monkeypatch: MonkeyPatch) -> None:
     window = LandmarkWarpWindow(None, run_check_version=False)
     qtbot.addWidget(window)
     plugin = window.plugin
-    assert window.CONFIG is plugin.CONFIG
-    assert isinstance(plugin.CONFIG, WarpConfig)
+    # display and path settings stay shared with the Fiducials App
+    assert window.CONFIG is plugin.CONFIG is config.get_register_config()
     plugin.model_choice.setCurrentText("bspline (non-linear)")
     plugin.detector_choice.setCurrentText("orb")
     plugin.matcher_choice.setCurrentText("mutual")
@@ -394,3 +394,30 @@ def test_warp_settings_persist(qtbot: QtBot, warp_config_dir: Path, monkeypatch:
     assert plugin.ransac_threshold_spin.value() == pytest.approx(8)
     assert plugin.min_inliers_spin.value() == 5
     assert plugin.max_landmarks.value() == 50
+
+
+def test_closing_last_fixed_image_clears_channels(qtbot: QtBot, warp_config_dir: Path) -> None:
+    import image2image_io.readers  # noqa: F401  # resolves a circular import of the wrapper module
+    from image2image_io.wrapper import ImageWrapper
+
+    window = LandmarkWarpWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin.fixed_channel_choice.addItems(["DAPI", "GFP"])
+    # the dataset dialog keeps an empty wrapper after its last image is removed
+    plugin.fixed_model.wrapper = ImageWrapper(None)
+    plugin.on_close_fixed(plugin.fixed_model)
+    assert plugin.get_current_fixed_reader() is None
+    assert plugin.fixed_channel_choice.count() == 0
+
+
+def test_label_settings_apply_in_warp_app(qtbot: QtBot, warp_config_dir: Path, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(config.RegisterConfig, "USER_CONFIG_DIR", warp_config_dir)
+    window = LandmarkWarpWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin._update_layer_points(plugin.fixed_points_layer, np.array([[10.0, 10.0], [20.0, 30.0]]), block=True)
+    size = plugin.text_size.value() + 7
+    plugin.text_size.setValue(size)
+    plugin.on_update_text(refresh=True)
+    assert plugin.fixed_points_layer.text.size == size

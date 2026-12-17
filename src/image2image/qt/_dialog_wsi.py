@@ -109,7 +109,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
 
         # add extra actions
         QUEUE.add_action("Open in viewer", self.on_open_task_in_viewer, "viewer")
-        QUEUE.add_action("Open in viewer", self.on_reopen_task, "valis" if self.IS_VALIS else "elastix")
+        app_name = "Valis" if self.IS_VALIS else "Elastix"
+        QUEUE.add_action(f"Open in {app_name}", self.on_reopen_task, app_name.lower())
 
     @staticmethod
     def _setup_config() -> None:
@@ -663,6 +664,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
                 "Intensity: Histogram equalization (only)",
                 "Intensity: Contrast enhancement (only)",
                 "Intensity: Histogram equalization & Contrast enhancement",
+                "Intensity: Clip to percentile 99% (only)",
+                "Intensity: Clip to percentile 95% (only)",
                 None,
                 "Spatial: Downsample x1",
                 "Spatial: Downsample x2",
@@ -797,10 +800,25 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         # ):
         #     return
 
-        histogram, contrast, factor, default, channel_id, channel_name = None, None, None, None, None, None
+        histogram, contrast, factor, default, channel_id, channel_name, percentile = (
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         if option.startswith("Intensity:"):
             histogram = "Histogram equalization (only)" in option or "&" in option
             contrast = "Contrast enhancement (only)" in option or "&" in option
+            percentile = "Off"
+            clip = "Clip to percentile" in option
+            if clip:
+                percentile = int(option.split("percentile")[-1].split("%")[0])
+                histogram = False
+                contrast = False
+                default = f"Clip to percentile {percentile}%"
         if option.startswith("Spatial"):
             factor = int(option.split("x")[-1])
         if option.startswith("Default"):
@@ -824,8 +842,12 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
                 )
             if histogram is not None:
                 modality.preprocessing.equalize_histogram = histogram
+                modality.preprocessing.clip_percentile = None
             if contrast is not None:
                 modality.preprocessing.contrast_enhance = contrast
+                modality.preprocessing.clip_percentile = None
+            if percentile is not None:
+                modality.preprocessing.clip_percentile = percentile
             if factor is not None:
                 modality.preprocessing.downsample = factor
             if channel_id is not None:

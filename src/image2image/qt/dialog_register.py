@@ -555,7 +555,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def get_current_fixed_reader(self) -> ty.Any:
         """Get current reader."""
         try:
-            reader = next(self.fixed_model.wrapper.reader_iter())  # type: ignore[union-attr]
+            reader = next(self.fixed_model.wrapper.reader_iter(), None)  # type: ignore[union-attr]
         except AttributeError:
             return None
         else:
