@@ -30,9 +30,55 @@ from image2image.utils.utilities import PIXEL_UNITS, get_colormap
 if ty.TYPE_CHECKING:
     from image2image_reg.workflows.fiducial import FiducialTransform, LandmarkFit
 
-NONE = "none"
 TRANSFORM_SUFFIX = ".transform.json"
 LANDMARKS_SUFFIX = ".landmarks.csv"
+# Displayed model -> (linear model, nonlinear model). Nonlinear models correct an affine transform.
+MODELS: dict[str, tuple[str, str | None]] = {
+    "affine (linear)": ("affine", None),
+    "similarity (linear)": ("similarity", None),
+    "tps (non-linear)": ("affine", "tps"),
+    "bspline (non-linear)": ("affine", "bspline"),
+}
+PREPROCESSING = ["intensity", "invert", "hematoxylin"]
+NO_PREVIEW = "Place or detect at least 3 landmark pairs to preview the registration."
+# Error text from the image2image-reg fiducial workflow -> what users can change to fix it.
+_ADJUST_FIT = (
+    "The matches disagree with each other. Try a larger <b>RANSAC threshold</b>, lower <b>Min matches</b> or the"
+    " <b>ransac</b> selection."
+)
+_DETECTION_HINTS = (
+    (
+        "usable keypoints",
+        "Too few features were found in the fixed image. Try a higher <b>Resolution</b>, more <b>Max features</b>"
+        " or a different <b>Fixed image</b> preprocessing.",
+    ),
+    (
+        "candidate matches",
+        "The images do not look alike to the detector. Make them look similar with the <b>Fixed image</b> and"
+        " <b>Moving image</b> preprocessing (for example <b>invert</b> a fluorescence image to match a brightfield"
+        " image, or <b>hematoxylin</b> for H&E), use the <b>mutual</b> matcher or a higher <b>Match ratio</b>, or"
+        " lower <b>Min matches</b>.",
+    ),
+    ("supported the linear fit", _ADJUST_FIT),
+    ("nondegenerate", _ADJUST_FIT),
+    (
+        "spatial coverage",
+        "The matches cover only a small part of the image. Try a higher <b>Resolution</b> or more <b>Max features</b>.",
+    ),
+    ("Hematoxylin", "<b>hematoxylin</b> preprocessing only works for RGB (brightfield) images."),
+)
+_DETECTION_NOTE = (
+    "Detection reads the images from disk and ignores the initial rotation or flip of the moving image, so it cannot"
+    " match a mirrored image. You can always place or correct landmarks by hand."
+)
+
+
+def detection_hint(message: str) -> str:
+    """Return advice on which detection settings to change for a detection error message."""
+    hint = next(
+        (hint for key, hint in _DETECTION_HINTS if key in message), "Adjust the <b>Detection settings</b> and retry."
+    )
+    return f"{hint}<br><br>{_DETECTION_NOTE}"
 
 
 def linear_display_affine(transform: FiducialTransform) -> np.ndarray:
@@ -78,67 +124,67 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
 
     landmark_fit: LandmarkFit | None = None
     _raster_preview: bool = False
+    _preview_scale: float = 1.0
     _worker: ty.Any = None
 
     # noinspection PyAttributeOutsideInit
     def _setup_ui(self) -> None:
-        """Create panel and add the warp controls below the fiducials table button."""
+        """Create panel and add the warp controls below the transformation controls."""
         super()._setup_ui()
         side_widget = self.fiducials_btn.parentWidget()
         layout: QFormLayout = side_widget.layout()  # type: ignore[assignment]
 
-        self.linear_choice = hp.make_combobox(
+        self.model_choice = hp.make_combobox(
             side_widget,
-            ["affine", "similarity"],
-            tooltip="Linear model. Similarity allows rotation, translation and uniform scaling only.",
+            list(MODELS),
+            tooltip="Transformation model, refitted after every landmark change.<br>"
+            "<b>affine (linear)</b> - translation, rotation, scaling and shearing, needs 3+ pairs.<br>"
+            "<b>similarity (linear)</b> - translation, rotation and uniform scaling only.<br>"
+            "<b>tps (non-linear)</b> - affine plus thin-plate spline, passes (almost) exactly through every"
+            " landmark, needs 3+ pairs.<br>"
+            "<b>bspline (non-linear)</b> - affine plus a smooth B-spline grid, needs 24+ pairs spread over the image.",
             func=self.on_run,
-        )
-        self.nonlinear_choice = hp.make_combobox(
-            side_widget,
-            [NONE, "tps", "bspline"],
-            tooltip="Nonlinear correction applied on top of the linear model.<br>"
-            "<b>tps</b> - thin-plate spline, passes (almost) exactly through every landmark, needs 3+ pairs.<br>"
-            "<b>bspline</b> - smooth B-spline grid, needs 24+ pairs spread over the image.",
-            func=self.on_run,
-        )
-        self.detector_choice = hp.make_combobox(
-            side_widget, ["sift", "orb"], tooltip="Feature detector used for automatic landmark detection."
-        )
-        self.max_landmarks = hp.make_int_spin_box(
-            side_widget,
-            minimum=3,
-            maximum=500,
-            value=100,
-            tooltip="Maximum number of detected landmark pairs, spread over the image.",
         )
         self.detect_btn = hp.make_btn(
             side_widget,
             "Detect landmarks",
             tooltip="Detect and match landmarks in the fixed and moving images. They replace current landmarks and"
-            " can then be edited.",
+            " can then be edited. If detection fails, adjust the <b>Detection settings</b>.",
             func=self.on_detect_landmarks,
         )
+        self.detection_settings = self._make_detection_settings(side_widget)
+        self.preview_check = hp.make_checkbox(
+            side_widget,
+            "Show moving image in fixed view",
+            tooltip="Overlay the registered moving image on the fixed image. It updates after every landmark change."
+            "<br>Shortcuts: <b>V</b> toggles the preview, <b>E</b> and <b>Q</b> change its opacity.",
+            value=READER_CONFIG.show_transformed,
+            func=self.on_set_preview,
+        )
+        self.preview_info = hp.make_label(side_widget, NO_PREVIEW, wrap=True)
         self.warp_warning = hp.make_label(side_widget, "", wrap=True, object_name="reg_warning", hide=True)
 
-        row, _ = layout.getWidgetPosition(self.fiducials_btn)
-        layout.insertRow(row + 1, hp.make_h_line_with_text("Landmark warp"))
-        layout.insertRow(row + 2, hp.make_label(side_widget, "Linear model"), self.linear_choice)
-        layout.insertRow(row + 3, hp.make_label(side_widget, "Nonlinear model"), self.nonlinear_choice)
-        layout.insertRow(
-            row + 4,
-            hp.make_label(side_widget, "Detection"),
-            hp.make_h_layout(self.detector_choice, self.max_landmarks, spacing=2),
-        )
-        layout.insertRow(row + 5, self.detect_btn)
-        layout.insertRow(
-            row + 6,
-            hp.make_h_layout(
-                hp.make_btn(side_widget, "Load landmarks...", func=self.on_load_landmarks),
-                hp.make_btn(side_widget, "Save warp...", func=self.on_save_warp),
-                spacing=2,
+        # insert after "Compute transformation", before the "Export project..." row that precedes the export panel
+        row, _ = layout.getWidgetPosition(self.hidden_settings)
+        row -= 2
+        rows: list[tuple[ty.Any, ...]] = [
+            (hp.make_h_line_with_text("Landmark warp"),),
+            (hp.make_label(side_widget, "Model"), self.model_choice),
+            (self.detect_btn,),
+            (self.detection_settings,),
+            (
+                hp.make_h_layout(
+                    hp.make_btn(side_widget, "Load landmarks...", func=self.on_load_landmarks),
+                    hp.make_btn(side_widget, "Save warp...", func=self.on_save_warp),
+                    spacing=2,
+                ),
             ),
-        )
-        layout.insertRow(row + 7, self.warp_warning)
+            (hp.make_label(side_widget, "Preview"), self.preview_check),
+            (self.preview_info,),
+            (self.warp_warning,),
+        ]
+        for offset, items in enumerate(rows, start=1):
+            layout.insertRow(row + offset, *items)
 
         label = layout.labelForField(self.transform_error)
         if label is not None:
@@ -150,6 +196,121 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         self.as_uint8.setToolTip("Not used by the warp export, which keeps the original data type.")
         hp.disable_widgets(self.as_uint8, disabled=True)
 
+    def _make_detection_settings(self, parent: QWidget) -> ty.Any:
+        """Create the collapsible panel with the landmark detection parameters."""
+        self.detector_choice = hp.make_combobox(
+            parent,
+            ["sift", "orb"],
+            tooltip="Feature detector. <b>sift</b> is slower but more robust, <b>orb</b> is faster.",
+        )
+        self.matcher_choice = hp.make_combobox(
+            parent,
+            ["ratio", "mutual"],
+            tooltip="How features are paired between the images.<br>"
+            "<b>ratio</b> - keep a match only if it is clearly better than the second-best match (see Match ratio).<br>"
+            "<b>mutual</b> - keep a match only if both features are each other's best match. Often finds more matches"
+            " between images that look different.",
+            func=self._on_matcher_changed,
+        )
+        self.ratio_spin = hp.make_double_spin_box(
+            parent,
+            minimum=0.5,
+            maximum=0.99,
+            step_size=0.05,
+            value=0.8,
+            n_decimals=2,
+            tooltip="Ratio test threshold. Higher values keep more (but less reliable) matches.",
+        )
+        self.selection_choice = hp.make_combobox(
+            parent,
+            ["neighborhood", "ransac"],
+            tooltip="How refined matches are filtered.<br>"
+            "<b>neighborhood</b> - keep matches that agree with their neighbors, which tolerates local deformation.<br>"
+            "<b>ransac</b> - keep matches that agree with one global linear transform.",
+        )
+        self.fixed_preprocessing = hp.make_combobox(
+            parent,
+            PREPROCESSING,
+            tooltip="How the fixed image is converted to grayscale for detection.<br>"
+            "<b>intensity</b> - as is (RGB images are averaged).<br>"
+            "<b>invert</b> - dark features become bright, e.g. to match brightfield with fluorescence.<br>"
+            "<b>hematoxylin</b> - nuclear stain of RGB H&E images.",
+        )
+        self.moving_preprocessing = hp.make_combobox(
+            parent, PREPROCESSING, tooltip=self.fixed_preprocessing.toolTip().replace("fixed", "moving")
+        )
+        self.max_side_choice = hp.make_combobox(
+            parent,
+            ["1024", "2048", "4096"],
+            value="2048",
+            tooltip="Longest side (pixels) of the downsampled images used for detection. Refinement uses 4x more."
+            " Higher values find finer features but are slower.",
+        )
+        self.max_features_spin = hp.make_int_spin_box(
+            parent,
+            minimum=100,
+            maximum=50000,
+            step_size=500,
+            value=5000,
+            tooltip="Maximum number of features detected in each image.",
+        )
+        self.ransac_threshold_spin = hp.make_double_spin_box(
+            parent,
+            minimum=1.0,
+            maximum=50.0,
+            step_size=1.0,
+            value=4.0,
+            n_decimals=1,
+            suffix=" px",
+            tooltip="Largest distance (in detection pixels) for a match to agree with the linear transform. Increase"
+            " it if the tissue is deformed.",
+        )
+        self.min_inliers_spin = hp.make_int_spin_box(
+            parent,
+            minimum=3,
+            maximum=100,
+            value=10,
+            tooltip="Minimum number of matches that must agree with the linear transform.",
+        )
+        self.max_landmarks = hp.make_int_spin_box(
+            parent,
+            minimum=3,
+            maximum=500,
+            value=100,
+            tooltip="Maximum number of detected landmark pairs, spread over the image.",
+        )
+        settings = hp.make_advanced_collapsible(parent, "Detection settings", allow_checkbox=False, allow_icon=False)
+        settings.addRow(hp.make_label(parent, "Detector"), self.detector_choice)
+        settings.addRow(hp.make_label(parent, "Matcher"), self.matcher_choice)
+        settings.addRow(hp.make_label(parent, "Match ratio"), self.ratio_spin)
+        settings.addRow(hp.make_label(parent, "Selection"), self.selection_choice)
+        settings.addRow(hp.make_label(parent, "Fixed image"), self.fixed_preprocessing)
+        settings.addRow(hp.make_label(parent, "Moving image"), self.moving_preprocessing)
+        settings.addRow(hp.make_label(parent, "Resolution"), self.max_side_choice)
+        settings.addRow(hp.make_label(parent, "Max features"), self.max_features_spin)
+        settings.addRow(hp.make_label(parent, "RANSAC threshold"), self.ransac_threshold_spin)
+        settings.addRow(hp.make_label(parent, "Min matches"), self.min_inliers_spin)
+        settings.addRow(hp.make_label(parent, "Max landmarks"), self.max_landmarks)
+        return settings
+
+    def _on_matcher_changed(self, value: str) -> None:
+        hp.disable_widgets(self.ratio_spin, disabled=value != "ratio")
+
+    def _detection_kwargs(self) -> dict[str, ty.Any]:
+        """Return the detection parameters selected in the panel, for ``detect_landmarks``."""
+        return {
+            "detector": self.detector_choice.currentText(),
+            "matcher": self.matcher_choice.currentText(),
+            "selection": self.selection_choice.currentText(),
+            "model": self.linear_model,
+            "max_side": int(self.max_side_choice.currentText()),
+            "max_features": self.max_features_spin.value(),
+            "ratio": self.ratio_spin.value(),
+            "ransac_threshold": self.ransac_threshold_spin.value(),
+            "min_inliers": self.min_inliers_spin.value(),
+            "max_landmarks": self.max_landmarks.value(),
+        }
+
     @property
     def fiducials_dlg(self) -> LandmarkTableDialog:
         """Return the landmark table, which includes per-pair residuals."""
@@ -159,10 +320,14 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         return self._fiducials_dlg
 
     @property
+    def linear_model(self) -> str:
+        """Selected linear model, or the one the nonlinear model corrects."""
+        return MODELS[self.model_choice.currentText()][0]
+
+    @property
     def nonlinear_model(self) -> str | None:
         """Selected nonlinear model or None."""
-        value = self.nonlinear_choice.currentText()
-        return None if value == NONE else value
+        return MODELS[self.model_choice.currentText()][1]
 
     def _set_warning(self, text: str | None) -> None:
         self.warp_warning.setText(text or "")
@@ -185,12 +350,16 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             reference_spacing=(fixed_reader.resolution, fixed_reader.resolution),
             moving_size=tuple(moving_reader.image_shape[::-1]),
             moving_spacing=(moving_reader.resolution, moving_reader.resolution),
-            model=self.linear_choice.currentText(),  # type: ignore[arg-type]
+            model=self.linear_model,  # type: ignore[arg-type]
             nonlinear_model=self.nonlinear_model,  # type: ignore[arg-type]
         )
 
     def _on_run(self) -> None:
         """Refit the transform from the current landmarks and refresh the preview."""
+        self._refit()
+        self._update_preview_info()
+
+    def _refit(self) -> None:
         if not self.fixed_points_layer or not self.moving_points_layer:
             return
         n_fixed = len(self.fixed_points_layer.data)
@@ -210,7 +379,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             return
 
         model = self.transform_model
-        model.transformation_type = self.linear_choice.currentText()
+        model.transformation_type = self.linear_model
         model.time_created = datetime.now()
         model.fixed_points = self.fixed_points_layer.data
         model.moving_points = self.moving_points_layer.data
@@ -251,6 +420,35 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         super().on_clear_transformation()
         self.landmark_fit = None
         self._raster_preview = False
+        self._update_preview_info()
+
+    def on_set_preview(self, state: bool | int) -> None:
+        """Show or hide the registered moving image in the fixed view."""
+        state = bool(state)  # the checkbox signal sends a Qt check state
+        READER_CONFIG.show_transformed = state
+        if self.transformed_moving_image_layer is not None:
+            self.transformed_moving_image_layer.visible = state
+
+    def on_toggle_transformed_visibility(self) -> None:
+        """Toggle the preview (shortcut V), keeping the preview checkbox in sync."""
+        self.preview_check.setChecked(not self.preview_check.isChecked())
+
+    def _update_preview_info(self) -> None:
+        """Describe what the preview shows and sync the preview checkbox with the layer visibility."""
+        with hp.qt_signals_blocked(self.preview_check):
+            self.preview_check.setChecked(READER_CONFIG.show_transformed)
+        if self.transform is None:
+            text = NO_PREVIEW
+        elif len(self.fixed_points_layer.data) != len(self.moving_points_layer.data):
+            text = "The preview shows the last complete fit until every landmark has a pair."
+        elif self._raster_preview:
+            text = (
+                f"Warped with the {self.nonlinear_model} model at reduced resolution (1 preview pixel ="
+                f" {self._preview_scale:.1f} fixed pixels). Exported images use full resolution."
+            )
+        else:
+            text = f"Overlaid with the {self.linear_model} transform at full resolution."
+        self.preview_info.setText(text)
 
     def _get_moving_image_layer(self, name: str | None) -> Image | None:
         if not self.moving_image_layer:
@@ -273,6 +471,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
                 self._remove_transformed_layer()
                 self._raster_preview = False
             super()._on_apply(update_data, name)
+            self._update_preview_info()
             return
 
         from image2image.utils.warp_preview import warp_preview
@@ -300,9 +499,11 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             **kws,
         )
         self._raster_preview = True
+        self._preview_scale = scale
         self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed  # type: ignore[union-attr]
         self._move_layer(self.view_fixed, self.transformed_moving_image_layer, -1, False)
         self._select_point_layer("fixed")
+        self._update_preview_info()
 
     def _set_landmarks(self, fixed_xy: np.ndarray, moving_xy: np.ndarray) -> None:
         """Replace landmarks with XY pixel pairs; moving points are in raw moving image pixels."""
@@ -352,17 +553,30 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         fixed_reader, moving_reader = readers
         worker = create_worker(
             detect_landmarks,
-            FiducialImage(fixed_reader.path, spacing=(fixed_reader.resolution, fixed_reader.resolution)),
-            FiducialImage(moving_reader.path, spacing=(moving_reader.resolution, moving_reader.resolution)),
-            detector=self.detector_choice.currentText(),
-            model=self.linear_choice.currentText(),
-            max_landmarks=self.max_landmarks.value(),
+            FiducialImage(
+                fixed_reader.path,
+                preprocessing=self.fixed_preprocessing.currentText(),  # type: ignore[arg-type]
+                spacing=(fixed_reader.resolution, fixed_reader.resolution),
+            ),
+            FiducialImage(
+                moving_reader.path,
+                preprocessing=self.moving_preprocessing.currentText(),  # type: ignore[arg-type]
+                spacing=(moving_reader.resolution, moving_reader.resolution),
+            ),
+            **self._detection_kwargs(),
             _start_thread=False,
             _ignore_errors=True,
         )
         worker.returned.connect(self._on_landmarks_detected)
-        worker.errored.connect(lambda error: hp.warn_pretty(self, f"Landmark detection failed.<br>{error}"))
+        worker.errored.connect(self._on_detection_failed)
         self._start_worker(worker, self.detect_btn)
+
+    def _on_detection_failed(self, error: Exception) -> None:
+        """Explain the failure and open the detection settings that can fix it."""
+        self.detection_settings.expand()
+        hp.warn_pretty(
+            self, f"Landmark detection failed: <b>{error}</b><br><br>{detection_hint(str(error))}", "Detection failed"
+        )
 
     def _on_landmarks_detected(self, result: tuple[np.ndarray, np.ndarray]) -> None:
         fixed_xy, moving_xy = result

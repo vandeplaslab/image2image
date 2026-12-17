@@ -12,7 +12,13 @@ from pytest import MonkeyPatch
 from pytestqt.qtbot import QtBot
 
 from image2image.qt import dialog_warp
-from image2image.qt.dialog_warp import LandmarkTableDialog, LandmarkWarpWindow, linear_display_affine
+from image2image.qt.dialog_warp import (
+    READER_CONFIG,
+    LandmarkTableDialog,
+    LandmarkWarpWindow,
+    detection_hint,
+    linear_display_affine,
+)
 from image2image.utils.warp_preview import warp_preview
 
 FIXED_XY = np.array([[10, 12], [180, 20], [30, 140], [170, 150], [100, 80], [60, 40]], dtype=float)
@@ -105,14 +111,14 @@ def test_warp_window_fits_and_previews_linear_and_tps(window: LandmarkWarpWindow
     # the project export (.i2r.json) re-estimates the transform from the landmarks and must get the same matrix
     np.testing.assert_allclose(plugin.transform_model.compute().params, plugin.transform.params, atol=1e-8)
 
-    plugin.nonlinear_choice.setCurrentText("tps")
+    plugin.model_choice.setCurrentText("tps (non-linear)")
     plugin._on_run()
     assert plugin.landmark_fit.transform.tps is not None
     assert plugin.landmark_fit.errors.max() < 0.5
     assert plugin._raster_preview
     assert plugin.transformed_moving_image_layer.data.shape == (160, 200)
 
-    plugin.nonlinear_choice.setCurrentText("none")
+    plugin.model_choice.setCurrentText("affine (linear)")
     plugin._on_run()
     assert not plugin._raster_preview
     assert plugin.transformed_moving_image_layer.data.shape == (170, 220)
@@ -177,7 +183,7 @@ def test_warp_window_saves_and_loads_landmarks(
     window: LandmarkWarpWindow, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     plugin = window.plugin
-    plugin.nonlinear_choice.setCurrentText("tps")
+    plugin.model_choice.setCurrentText("tps (non-linear)")
     _place_landmarks(plugin)
     plugin._on_run()
     monkeypatch.setattr(dialog_warp.hp, "get_save_filename", lambda *args, **kwargs: str(tmp_path / "pair"))
@@ -194,3 +200,102 @@ def test_warp_window_saves_and_loads_landmarks(
     plugin.on_load_landmarks()
     np.testing.assert_allclose(plugin.fixed_points_layer.data, FIXED_XY[:, ::-1])
     np.testing.assert_allclose(plugin.moving_points_layer.data, moving_xy[:, ::-1])
+
+
+def test_model_choice_combines_linear_and_nonlinear_models(window: LandmarkWarpWindow) -> None:
+    plugin = window.plugin
+    expected = {
+        "affine (linear)": ("affine", None),
+        "similarity (linear)": ("similarity", None),
+        "tps (non-linear)": ("affine", "tps"),
+        "bspline (non-linear)": ("affine", "bspline"),
+    }
+    assert [plugin.model_choice.itemText(i) for i in range(plugin.model_choice.count())] == list(expected)
+    for text, (linear, nonlinear) in expected.items():
+        plugin.model_choice.setCurrentText(text)
+        assert (plugin.linear_model, plugin.nonlinear_model) == (linear, nonlinear)
+        assert plugin._detection_kwargs()["model"] == linear
+
+
+def test_detection_settings_are_passed_to_detection(window: LandmarkWarpWindow) -> None:
+    plugin = window.plugin
+    plugin.detector_choice.setCurrentText("orb")
+    plugin.matcher_choice.setCurrentText("mutual")
+    assert not plugin.ratio_spin.isEnabled()
+    plugin.matcher_choice.setCurrentText("ratio")
+    assert plugin.ratio_spin.isEnabled()
+    plugin.ratio_spin.setValue(0.9)
+    plugin.selection_choice.setCurrentText("ransac")
+    plugin.max_side_choice.setCurrentText("4096")
+    plugin.max_features_spin.setValue(10000)
+    plugin.ransac_threshold_spin.setValue(8)
+    plugin.min_inliers_spin.setValue(5)
+    plugin.max_landmarks.setValue(50)
+    assert plugin._detection_kwargs() == {
+        "detector": "orb",
+        "matcher": "ratio",
+        "selection": "ransac",
+        "model": "affine",
+        "max_side": 4096,
+        "max_features": 10000,
+        "ratio": pytest.approx(0.9),
+        "ransac_threshold": pytest.approx(8),
+        "min_inliers": 5,
+        "max_landmarks": 50,
+    }
+
+
+@pytest.mark.parametrize(
+    ("message", "advice"),
+    [
+        ("Reference image has only 3 usable keypoints.", "Max features"),
+        ("Only 4 candidate matches, need at least 10.", "mutual"),
+        ("Only 5 of 80 matches supported the linear fit.", "RANSAC threshold"),
+        ("No nondegenerate linear fit found.", "RANSAC threshold"),
+        ("Linear inliers have insufficient spatial coverage.", "Resolution"),
+        ("Hematoxylin preprocessing requires RGB input without an explicit channel.", "RGB"),
+        ("Something else", "Detection settings"),
+    ],
+)
+def test_detection_hint_suggests_settings(message: str, advice: str) -> None:
+    hint = detection_hint(message)
+    assert advice in hint
+    assert "mirrored" in hint
+
+
+def test_detection_failure_explains_and_opens_settings(window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
+    plugin = window.plugin
+    messages: list[str] = []
+    monkeypatch.setattr(
+        dialog_warp.hp, "warn_pretty", lambda _parent, message, *args, **kwargs: messages.append(message)
+    )
+    assert not plugin.detection_settings.isExpanded()
+    plugin._on_detection_failed(ValueError("Only 4 candidate matches, need at least 10."))
+    assert plugin.detection_settings.isExpanded()
+    assert "Only 4 candidate matches" in messages[0]
+    assert "preprocessing" in messages[0]
+
+
+def test_preview_checkbox_and_description(window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(READER_CONFIG, "show_transformed", True)
+    plugin = window.plugin
+    assert "at least 3" in plugin.preview_info.text()
+    _place_landmarks(plugin)
+    plugin._on_run()
+    assert "affine transform at full resolution" in plugin.preview_info.text()
+    plugin.model_choice.setCurrentText("tps (non-linear)")
+    plugin._on_run()
+    assert "tps model at reduced resolution" in plugin.preview_info.text()
+
+    plugin.preview_check.setChecked(False)
+    assert not plugin.transformed_moving_image_layer.visible
+    assert READER_CONFIG.show_transformed is False
+    plugin.on_toggle_transformed_visibility()  # shortcut V
+    assert plugin.preview_check.isChecked()
+    assert READER_CONFIG.show_transformed is True
+    assert plugin.transformed_moving_image_layer.visible
+
+    # an unmatched point keeps the last fit in the preview and says so
+    plugin._update_layer_points(plugin.moving_points_layer, plugin.moving_points_layer.data[:-1])
+    plugin._on_run()
+    assert "last complete fit" in plugin.preview_info.text()

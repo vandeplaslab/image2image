@@ -4,8 +4,7 @@ The Landmark Warp App aligns one `Moving` image to one `Fixed` image using pairs
 [BigWarp](https://imagej.net/plugins/bigwarp) plugin for Fiji. It extends the [Fiducials App](register.md) with:
 
 - automatic landmark detection, using the fiducial workflow of image2image-reg
-- a choice of linear model (`affine` or `similarity`)
-- an optional nonlinear correction (`tps` thin-plate spline or `bspline`)
+- a choice of linear (`affine`, `similarity`) or non-linear (`tps` thin-plate spline, `bspline`) models
 - the residual of every landmark pair, refreshed after each edit
 - a live preview of the warped moving image in the `Fixed` view
 
@@ -21,7 +20,8 @@ Launch it with `i2i --tool warp`, from the launcher or from the `Apps` menu of a
    their order: the first fixed point belongs to the first moving point, and so on.
 3. Review the landmarks. Move, add or remove them until the residuals and the preview look right. The transformation
    is refitted after every change.
-4. Select the `Linear model` and, if the tissue is deformed, a `Nonlinear model`.
+4. Select the `Model`: a linear model, or a non-linear model if the tissue is deformed. Use the `Preview` to check
+   the result.
 5. Click on `Save warp...` to save the transformation and the landmarks.
 6. (optional) Export the warped image as an OME-TIFF.
 
@@ -31,10 +31,39 @@ Launch it with `i2i --tool warp`, from the launcher or from the `Apps` menu of a
 outlier rejection as the fiducial workflow of image2image-reg. Detected landmarks replace the current ones (you will be
 asked to confirm if there are any) and can then be edited like any other point.
 
-- `Detection` - feature detector (`sift` or `orb`) and the maximum number of landmark pairs. Pairs are spread over the
-  image when more are found.
-- Detection uses the first channel (or the RGB image) and reads the files from disk, so it ignores channel selection
-  and the initial rotation or flip of the moving image.
+Detection uses the first channel (or the RGB image) and reads the files from disk, so it ignores channel selection
+and the initial rotation or flip of the moving image. It cannot match a mirrored image; place those landmarks by hand.
+
+### Detection settings
+
+The `Detection settings` panel holds the detection parameters. When detection fails, the panel opens and the error
+message suggests which settings to change.
+
+- `Detector` - `sift` (slower, more robust) or `orb` (faster).
+- `Matcher` - how features are paired between the images.
+    - `ratio` - keep a match only if it is clearly better than the second-best one. `Match ratio` sets how much better;
+      higher values keep more, but less reliable, matches.
+    - `mutual` - keep a match only if both features are each other's best match. Often finds more matches between
+      images that look different.
+- `Selection` - `neighborhood` keeps matches that agree with their neighbors and tolerates local deformation; `ransac`
+  keeps matches that agree with one global linear transform.
+- `Fixed image` and `Moving image` - how each image is converted to grayscale: `intensity` (as is), `invert` (for
+  example to match a brightfield image with a fluorescence image) or `hematoxylin` (the nuclear stain of RGB H&E
+  images).
+- `Resolution` - longest side of the downsampled images used for detection. Higher values find finer features but are
+  slower.
+- `Max features` - maximum number of features detected in each image.
+- `RANSAC threshold` - largest distance for a match to agree with the linear transform. Increase it for deformed
+  tissue.
+- `Min matches` - minimum number of matches that must agree with the linear transform.
+- `Max landmarks` - maximum number of landmark pairs. Pairs are spread over the image when more are found.
+
+| Error | What to try |
+| --- | --- |
+| Too few usable keypoints | Higher `Resolution`, more `Max features`, different preprocessing |
+| Too few candidate matches | Similar-looking preprocessing for both images, `mutual` matcher or higher `Match ratio`, lower `Min matches` |
+| Too few matches supported the linear fit | Larger `RANSAC threshold`, lower `Min matches`, `ransac` selection |
+| Insufficient spatial coverage | Higher `Resolution`, more `Max features` |
 
 !!! note "Multi-scene files"
     Detection and warped export do not support individual scenes of multi-scene files (for example CZI) yet. Convert the
@@ -42,17 +71,18 @@ asked to confirm if there are any) and can then be edited like any other point.
 
 ## Models
 
-- `Linear model`
-    - `affine` - translation, rotation, scaling and shearing. Needs at least **3** pairs.
-    - `similarity` - translation, rotation and uniform scaling only. Useful when there are few landmarks.
-- `Nonlinear model` - applied on top of the linear model.
-    - `none` - linear model only.
-    - `tps` - thin-plate spline. It passes (almost) exactly through every landmark and needs at least **3** pairs.
-    - `bspline` - a smooth B-spline grid. It needs at least **24** pairs spread over the image.
+Select one `Model`. The transformation is refitted after every landmark change.
+
+- `affine (linear)` - translation, rotation, scaling and shearing. Needs at least **3** pairs.
+- `similarity (linear)` - translation, rotation and uniform scaling only. Useful when there are few landmarks.
+- `tps (non-linear)` - an affine transformation plus a thin-plate spline. It passes (almost) exactly through every
+  landmark and needs at least **3** pairs.
+- `bspline (non-linear)` - an affine transformation plus a smooth B-spline grid. It needs at least **24** pairs spread
+  over the image.
 
 All pairs are used for fitting, without outlier rejection, so a single misplaced landmark can bend the result. With too
-few pairs for the selected nonlinear model, the linear model is used and a warning is shown. A warning is also shown
-when the nonlinear correction folds the image or extrapolates strongly away from the landmarks.
+few pairs for a non-linear model, only its affine part is used and a warning is shown. A warning is also shown when the
+non-linear correction folds the image or extrapolates strongly away from the landmarks.
 
 !!! note "Residuals"
     `Landmark residual (moving px)` shows the mean and largest distance between each moving landmark and its fixed
@@ -62,8 +92,15 @@ when the nonlinear correction folds the image or extrapolates strongly away from
 
 ## Preview
 
-With a linear model, the moving image is overlaid on the `Fixed` view like in the Fiducials App. With a nonlinear model,
-a low-resolution warped copy of the moving image is shown instead and updated after every change.
+Once there are at least 3 landmark pairs, the registered moving image is shown on top of the `Fixed` view and updated
+after every change. Turn it on or off with the `Show moving image in fixed view` checkbox under `Preview`, or press
+++v++. Press ++e++ and ++q++ to change its opacity.
+
+The text under the checkbox says what the preview shows:
+
+- with a linear model, the moving image overlaid at full resolution, like in the Fiducials App
+- with a non-linear model, a warped copy at reduced resolution. Exported images use full resolution.
+- while a landmark has no pair, the last complete fit
 
 Point prediction and view synchronization use the linear part of the transformation only.
 
