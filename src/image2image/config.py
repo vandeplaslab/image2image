@@ -41,7 +41,7 @@ class State:
         """Allow Valis app."""
         from koyo.system import is_installed
 
-        return is_installed("valis") and is_installed("pyvips")
+        return is_installed("image2image_valis")
 
     @property
     def allow_valis_run(self) -> bool:
