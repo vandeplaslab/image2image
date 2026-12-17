@@ -439,8 +439,8 @@ class PreprocessingDialog(QtFramelessTool):
     def on_auto_clip(self) -> None:
         """Select clip intensity from a couple of common values."""
         menu = hp.make_menu(self)
-        hp.make_menu_from_options(self, menu, ["95%", "99%", "95.5%"], func=self._on_set_clip_intensity)
-        hp.show_below_widget(menu, self.apply_btn)
+        hp.make_menu_from_options(self, menu, ["95%", "99%", "99.5%"], func=self._on_set_clip_intensity)
+        hp.show_below_widget(menu, self.clip_spin)
 
     def _on_set_clip_intensity(self, intensity: str) -> None:
         """Set clip intensity."""
