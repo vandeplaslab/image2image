@@ -24,7 +24,7 @@ from superqt.utils import GeneratorWorker, create_worker, qdebounced
 
 import image2image.constants as C
 import image2image.qt.helpers as ih
-from image2image.config import ValisConfig
+from image2image.config import STATE, ValisConfig
 from image2image.enums import LEVEL_TO_PYRAMID, PYRAMID_TO_LEVEL
 from image2image.models.data import DataModel
 from image2image.qt._dialog_base import BasePluginMixin
@@ -1482,13 +1482,15 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             parent.statusbar.showMessage(message)
 
     def setup_i2reg_path(self) -> None:
-        """Set i2reg path."""
+        """Use the i2reg executable from the environment or, when not set, from the config."""
         if not os.environ.get("IMAGE2IMAGE_I2REG_PATH", None) and self.CONFIG.env_i2reg:
             env_path = Path(self.CONFIG.env_i2reg)
             if env_path.exists():
-                self.RUN_DISABLED = False
                 os.environ["IMAGE2IMAGE_I2REG_PATH"] = str(env_path)
                 logger.trace(f"Set i2reg path to {env_path}.")
+        # re-evaluate here: the class attribute was computed at import, before the path above was set
+        if STATE.allow_valis_run:
+            self.RUN_DISABLED = False
 
     def keyPressEvent(self, evt: QKeyEvent) -> None:
         """Key press event."""

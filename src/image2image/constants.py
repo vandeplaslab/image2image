@@ -54,7 +54,7 @@ if not STATE.allow_convert:
     CONVERT_WARNING = "<i>Not available on Apple Silicon due to a bug I can't find...</i>"
 VALIS_WARNING = ""
 if not STATE.allow_valis:
-    VALIS_WARNING = "<br><br><i>Might not work without a proper setup.</i>"
+    VALIS_WARNING = "<i>Needs the image2image-valis package (or an i2reg path that has it).</i>"
 
 EXPERIMENTAL_WARNING = "This plugin is experimental and may not work as intended. Please report any issues."
 

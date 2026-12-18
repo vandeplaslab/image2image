@@ -13,8 +13,6 @@ from image2image.utils._appdirs import USER_CONFIG_DIR
 class State:
     """State of the application."""
 
-    _allow_valis_run: bool | None = None
-
     @property
     def is_mac_arm_pyinstaller(self) -> bool:
         """Check if running on Mac ARM with PyInstaller."""
@@ -45,23 +43,18 @@ class State:
 
     @property
     def allow_valis_run(self) -> bool:
-        """Allow execution of valis command."""
-        import os
-        import subprocess
+        """Allow running Valis registration.
 
-        if not self.allow_valis:
-            return False
-        if self._allow_valis_run is not None:
+        True when `image2image-valis` is installed in this environment, or when an i2reg executable was set with the
+        `IMAGE2IMAGE_I2REG_PATH` environment variable (e.g. one from another environment that has the backend).
+        """
+        import os
+        from pathlib import Path
+
+        if self.allow_valis:
             return True
-        i2reg_path = os.environ.get("IMAGE2IMAGE_I2REG_PATH", None)
-        if not i2reg_path:
-            return False
-        try:
-            ret = subprocess.check_call([i2reg_path, "valis", "--help"])
-            self._allow_valis_run = ret == 0
-        except subprocess.CalledProcessError:
-            self._allow_valis_run = False
-        return self._allow_valis_run
+        i2reg_path = os.environ.get("IMAGE2IMAGE_I2REG_PATH", "")
+        return bool(i2reg_path) and Path(i2reg_path).is_file()
 
 
 class Config(BaseConfig):
