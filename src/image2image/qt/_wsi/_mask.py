@@ -44,6 +44,34 @@ def get_transform_mask(modality: Modality) -> bool:
     return pre.translate_x == 0 and pre.translate_y == 0 and pre.rotate_counter_clockwise == 0
 
 
+def simplify_polygon(yx: np.ndarray, tolerance: float) -> np.ndarray:
+    """Reduce the number of vertices of a polygon.
+
+    Parameters
+    ----------
+    yx : np.ndarray
+        (N, 2) array of polygon vertices.
+    tolerance : float
+        Maximum distance between the original and simplified outline, in the units of `yx`. Values <= 0 disable
+        simplification.
+
+    Returns
+    -------
+    np.ndarray
+        Simplified (M, 2) array of vertices, or the original array if it could not be simplified into a valid polygon.
+    """
+    from shapely.geometry import Polygon
+
+    yx = np.asarray(yx, dtype=np.float64)
+    if tolerance <= 0 or len(yx) <= 3:
+        return yx
+    simplified = Polygon(yx).simplify(tolerance, preserve_topology=True)
+    if not isinstance(simplified, Polygon) or simplified.is_empty:
+        return yx
+    coords = np.asarray(simplified.exterior.coords)[:-1]  # drop closing vertex
+    return coords if len(coords) >= 3 else yx
+
+
 def get_affine(reader: BaseReader, preprocessing: Preprocessing) -> tuple[np.ndarray, np.ndarray]:
     """Get affine matrix for preprocessing."""
     from image2image.utils.transform import combined_transform
@@ -603,42 +631,94 @@ class MaskDialog(ShapesDialog):
                 icon="warning",
             )
             return
-        self.mask_layer.data = [(yx * resolution, "polygon") for yx in mask_to_polygons(mask)]
+        tolerance = self.auto_simplify.value()
+        self.mask_layer.data = [
+            (simplify_polygon(yx * resolution, tolerance), "polygon") for yx in mask_to_polygons(mask)
+        ]
         logger.trace(f"Generated mask for modality {modality.name} ({fraction:.1%} of image)")
+
+    def on_simplify_shapes(self) -> None:
+        """Simplify the polygons in the mask layer to reduce the number of vertices."""
+        layer = self.mask_layer
+        if not len(layer.data):
+            return
+        tolerance = self.auto_simplify.value()
+        n_before = sum(len(yx) for yx in layer.data)
+        data = [
+            (simplify_polygon(yx, tolerance) if shape_type == "polygon" else yx, shape_type)
+            for yx, shape_type in zip(layer.data, layer.shape_type, strict=True)
+        ]
+        layer.data = data
+        n_after = sum(len(yx) for yx, _ in data)
+        logger.trace(f"Simplified mask shapes from {n_before} to {n_after} vertices")
+
+    def on_update_config(self, _: ty.Any = None) -> None:
+        """Store the automatic mask options in the app config."""
+        self._parent.CONFIG.update(
+            mask_expand=self.auto_expand.value(),
+            mask_min_size=self.auto_min_size.value(),
+            mask_smooth=self.auto_smooth.value(),
+            mask_simplify=self.auto_simplify.value(),
+        )
 
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QLayout:
         """Make panel."""
         layout = super().make_panel()
+        config = self._parent.CONFIG
         self.auto_expand = hp.make_double_spin_box(
             self,
             minimum=0,
             maximum=10_000,
             step_size=50,
-            value=200,
+            value=config.mask_expand,
             n_decimals=0,
             suffix=" um",
             tooltip="Distance by which the mask extends beyond the detected tissue.",
+            func=self.on_update_config,
         )
         self.auto_min_size = hp.make_double_spin_box(
             self,
             minimum=0,
             maximum=10_000,
             step_size=50,
-            value=500,
+            value=config.mask_min_size,
             n_decimals=0,
             suffix=" um",
             tooltip="Objects smaller than a square with this side length are removed.",
+            func=self.on_update_config,
         )
         self.auto_smooth = hp.make_double_spin_box(
             self,
             minimum=0,
             maximum=1_000,
             step_size=10,
-            value=50,
+            value=config.mask_smooth,
             n_decimals=0,
             suffix=" um",
             tooltip="Amount of smoothing; larger values give coarser masks and merge nearby fragments.",
+            func=self.on_update_config,
+        )
+        self.auto_simplify = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=1_000,
+            step_size=5,
+            value=config.mask_simplify,
+            n_decimals=0,
+            suffix=" um",
+            special_value="Off",
+            tooltip="Maximum distance between the simplified and original outline. Larger values give fewer vertices"
+            " (smaller files) but less precise masks. Applied to automatically generated masks and when clicking"
+            " 'Simplify shapes'.",
+            func=self.on_update_config,
+        )
+        self.simplify_btn = hp.make_btn(
+            self,
+            "Simplify shapes",
+            func=self.on_simplify_shapes,
+            tooltip="Reduce the number of vertices of the current polygons using the 'Simplification' tolerance."
+            " Rectangles are not changed.",
         )
         self.auto_btn = hp.make_btn(
             self,
@@ -652,7 +732,8 @@ class MaskDialog(ShapesDialog):
         layout.addRow(hp.make_label(self, "Expansion"), self.auto_expand)
         layout.addRow(hp.make_label(self, "Min. object size"), self.auto_min_size)
         layout.addRow(hp.make_label(self, "Smoothing"), self.auto_smooth)
-        layout.addRow(self.auto_btn)
+        layout.addRow(hp.make_label(self, "Simplification"), self.auto_simplify)
+        layout.addRow(hp.make_h_layout(self.auto_btn, self.simplify_btn))
         return layout
 
 

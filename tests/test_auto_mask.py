@@ -14,10 +14,11 @@ from image2image_reg.models import Modality, Preprocessing
 from image2image_reg.utils.preprocessing import preprocess_preview
 from qtextraplot._napari.image.components.viewer_model import Viewer
 
-from image2image.qt._wsi._mask import MaskDialog
+from image2image.qt._wsi._mask import MaskDialog, simplify_polygon
 from image2image.qt.dialog_elastix import ImageElastixPlugin
 
 EXPAND_UM = 200.0
+SIMPLIFY_UM = 5.0
 
 
 def _make_dialog(reader: ArrayImageReader, modality: Modality) -> ty.Any:
@@ -46,6 +47,7 @@ def _make_dialog(reader: ArrayImageReader, modality: Modality) -> ty.Any:
         auto_expand = SimpleNamespace(value=lambda: EXPAND_UM)
         auto_min_size = SimpleNamespace(value=lambda: 100.0)
         auto_smooth = SimpleNamespace(value=lambda: 20.0)
+        auto_simplify = SimpleNamespace(value=lambda: SIMPLIFY_UM)
 
         def on_update_crop_from_canvas(self, _event: ty.Any = None) -> None:
             """Ignore canvas events."""
@@ -115,3 +117,55 @@ def test_auto_generate_mask_blank_image_leaves_layer_unchanged(monkeypatch: pyte
     MaskDialog.on_auto_generate_mask(dialog)
     assert len(dialog.mask_layer.data) == 0
     assert len(toasts) == 1
+
+
+def test_simplify_polygon() -> None:
+    """Densely sampled outlines lose vertices while staying within the tolerance."""
+    angles = np.linspace(0, 2 * np.pi, 1000, endpoint=False)
+    circle = np.column_stack([500 + 400 * np.sin(angles), 500 + 400 * np.cos(angles)])
+    simplified = simplify_polygon(circle, 5.0)
+    assert 3 <= len(simplified) < 100
+    radii = np.hypot(simplified[:, 0] - 500, simplified[:, 1] - 500)
+    assert np.all(np.abs(radii - 400) <= 5.0 + 1e-6)
+    # disabled or degenerate input is returned unchanged
+    np.testing.assert_array_equal(simplify_polygon(circle, 0), circle)
+    triangle = np.array([[0.0, 0.0], [0.0, 10.0], [10.0, 0.0]])
+    np.testing.assert_array_equal(simplify_polygon(triangle, 100), triangle)
+
+
+def test_simplify_shapes_keeps_rectangles() -> None:
+    """Simplifying the mask layer reduces polygon vertices and leaves rectangles untouched."""
+    reader = ArrayImageReader("test", np.zeros((500, 500), dtype=np.uint8), resolution=1.0)
+    preprocessing = Preprocessing.fluorescence(channel_names=reader.channel_names, channel_indices=[0])
+    modality = Modality(name="mask", path="test.tif", pixel_size=1.0, preprocessing=preprocessing)
+    dialog = _make_dialog(reader, modality)
+    angles = np.linspace(0, 2 * np.pi, 500, endpoint=False)
+    circle = np.column_stack([200 + 100 * np.sin(angles), 200 + 100 * np.cos(angles)])
+    rectangle = np.array([[0.0, 0.0], [0.0, 50.0], [50.0, 50.0], [50.0, 0.0]])
+    dialog.mask_layer.data = [(circle, "polygon"), (rectangle, "rectangle")]
+
+    MaskDialog.on_simplify_shapes(dialog)
+    assert dialog.mask_layer.shape_type == ["polygon", "rectangle"]
+    assert len(dialog.mask_layer.data[0]) < len(circle)
+    np.testing.assert_allclose(dialog.mask_layer.data[1], rectangle)
+
+
+def test_auto_mask_settings_persist(qtbot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Automatic mask options are read from and stored in the app config."""
+    from image2image.qt.dialog_elastix import ImageElastixWindow
+
+    window = ImageElastixWindow(None)
+    qtbot.addWidget(window)
+    config = window.plugin.CONFIG
+    saved: list[float] = []
+    monkeypatch.setattr(type(config), "save", lambda self: saved.append(self.mask_simplify))
+    for name in ("mask_expand", "mask_min_size", "mask_smooth", "mask_simplify"):
+        monkeypatch.setattr(config, name, getattr(config, name))  # restore singleton on teardown
+    config.mask_expand = 350.0
+
+    window.plugin.on_open_mask_dialog()
+    dialog = window.plugin._mask_dlg
+    assert dialog.auto_expand.value() == 350.0
+    dialog.auto_simplify.setValue(40.0)
+    assert config.mask_simplify == 40.0
+    assert saved[-1] == 40.0

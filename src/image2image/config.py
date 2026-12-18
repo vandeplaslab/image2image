@@ -373,6 +373,36 @@ class ElastixConfig(SingleAppConfig):
         json_schema_extra={"in_app": True},
     )
 
+    # automatic mask options
+    mask_expand: float = Field(
+        200,
+        ge=0,
+        title="Mask expansion",
+        description="Distance (um) by which the automatic mask extends beyond the detected tissue.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_min_size: float = Field(
+        500,
+        ge=0,
+        title="Mask min. object size",
+        description="Objects (um) smaller than a square with this side length are removed from the automatic mask.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_smooth: float = Field(
+        50,
+        ge=0,
+        title="Mask smoothing",
+        description="Amount of smoothing (um) applied to the automatic mask.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_simplify: float = Field(
+        25,
+        ge=0,
+        title="Mask simplification",
+        description="Maximum distance (um) between the simplified and original mask outline (0 is off).",
+        json_schema_extra={"in_app": False},
+    )
+
 
 class ValisConfig(SingleAppConfig):
     """Configuration for the viewer app."""
