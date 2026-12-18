@@ -728,12 +728,14 @@ class MaskDialog(ShapesDialog):
             " selection, intensity adjustments, rotation, translation, etc.). The shapes can be edited afterwards"
             " and are associated with the modality using 'Add mask' (or automatically if already masked).",
         )
-        layout.addRow(hp.make_h_line_with_text("Automatic mask", self))
-        layout.addRow(hp.make_label(self, "Expansion"), self.auto_expand)
-        layout.addRow(hp.make_label(self, "Min. object size"), self.auto_min_size)
-        layout.addRow(hp.make_label(self, "Smoothing"), self.auto_smooth)
-        layout.addRow(hp.make_label(self, "Simplification"), self.auto_simplify)
-        layout.addRow(hp.make_h_layout(self.auto_btn, self.simplify_btn))
+        # insert below the title and info label (rows 0 and 1), above the shape controls
+        row = 2
+        layout.insertRow(row, hp.make_h_line_with_text("Automatic mask", self))
+        layout.insertRow(row + 1, hp.make_label(self, "Expansion"), self.auto_expand)
+        layout.insertRow(row + 2, hp.make_label(self, "Min. object size"), self.auto_min_size)
+        layout.insertRow(row + 3, hp.make_label(self, "Smoothing"), self.auto_smooth)
+        layout.insertRow(row + 4, hp.make_label(self, "Simplification"), self.auto_simplify)
+        layout.insertRow(row + 5, hp.make_h_layout(self.auto_btn, self.simplify_btn))
         return layout
 
 

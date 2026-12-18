@@ -111,8 +111,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
 
         # add extra actions
         QUEUE.add_action("Open in viewer", self.on_open_task_in_viewer, "viewer")
-        app_name = "Valis" if self.IS_VALIS else "Elastix"
-        QUEUE.add_action(f"Open in {app_name}", self.on_reopen_task, app_name.lower())
+        app_name = "valis" if self.IS_VALIS else "elastix"
+        QUEUE.add_action(f"Open in {app_name}", self.on_reopen_task, app_name)
 
     @staticmethod
     def _setup_config() -> None:
