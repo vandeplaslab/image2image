@@ -518,7 +518,8 @@ class ImageRunnerWindow(Window):
 
     def on_update_parallel_jobs(self, n_parallel: int) -> None:
         """Set the parallel job limit and fill free slots during an active run."""
-        self.CONFIG.n_parallel = QUEUE.n_parallel = n_parallel
+        QUEUE.n_parallel = n_parallel
+        self.CONFIG.update(n_parallel=n_parallel)
         with hp.qt_signals_blocked(self.queue_popup.n_tasks):
             self.queue_popup.n_tasks.setValue(n_parallel)
         if QUEUE.is_running():

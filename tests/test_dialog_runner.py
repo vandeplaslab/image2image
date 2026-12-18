@@ -493,3 +493,20 @@ def test_adding_projects_to_active_queue(
         for path in (first, second, third):
             path.touch()
         qtbot.waitUntil(lambda: not queue.active_tasks)
+
+
+def test_parallel_jobs_saved_immediately(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Changing the number of parallel jobs saves the runner config straight away."""
+    window = ImageRunnerWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    config = window.CONFIG
+    saved: list[int] = []
+    monkeypatch.setattr(type(config), "save", lambda self: saved.append(self.n_parallel))
+    monkeypatch.setattr(config, "n_parallel", config.n_parallel)  # restore singleton on teardown
+    monkeypatch.setattr(dialog_runner.QUEUE, "n_parallel", dialog_runner.QUEUE.n_parallel)
+
+    new_value = 3 if window.n_parallel.value() != 3 else 2
+    window.queue_popup.n_tasks.setValue(new_value)
+    assert config.n_parallel == new_value
+    assert window.n_parallel.value() == new_value
+    assert saved[0] == new_value

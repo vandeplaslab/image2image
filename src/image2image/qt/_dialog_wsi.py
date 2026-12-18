@@ -102,6 +102,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         self.temporary_layers = {}
         self._setup_ui()
         self.queue_popup = QueuePopup(self)
+        # persist the number of parallel tasks so it survives restarts
+        self.queue_popup.n_tasks.valueChanged.connect(lambda value: self.CONFIG.update(n_parallel=value))
         if project_dir:
             self._on_load_from_project(project_dir)
         self.setup_i2reg_path()
