@@ -13,8 +13,6 @@ from image2image.utils._appdirs import USER_CONFIG_DIR
 class State:
     """State of the application."""
 
-    _allow_valis_run: bool | None = None
-
     @property
     def is_mac_arm_pyinstaller(self) -> bool:
         """Check if running on Mac ARM with PyInstaller."""
@@ -41,27 +39,22 @@ class State:
         """Allow Valis app."""
         from koyo.system import is_installed
 
-        return is_installed("valis") and is_installed("pyvips")
+        return is_installed("image2image_valis")
 
     @property
     def allow_valis_run(self) -> bool:
-        """Allow execution of valis command."""
-        import os
-        import subprocess
+        """Allow running Valis registration.
 
-        if not self.allow_valis:
-            return False
-        if self._allow_valis_run is not None:
+        True when `image2image-valis` is installed in this environment, or when an i2reg executable was set with the
+        `IMAGE2IMAGE_I2REG_PATH` environment variable (e.g. one from another environment that has the backend).
+        """
+        import os
+        from pathlib import Path
+
+        if self.allow_valis:
             return True
-        i2reg_path = os.environ.get("IMAGE2IMAGE_I2REG_PATH", None)
-        if not i2reg_path:
-            return False
-        try:
-            ret = subprocess.check_call([i2reg_path, "valis", "--help"])
-            self._allow_valis_run = ret == 0
-        except subprocess.CalledProcessError:
-            self._allow_valis_run = False
-        return self._allow_valis_run
+        i2reg_path = os.environ.get("IMAGE2IMAGE_I2REG_PATH", "")
+        return bool(i2reg_path) and Path(i2reg_path).is_file()
 
 
 class Config(BaseConfig):
@@ -358,6 +351,78 @@ class ElastixConfig(SingleAppConfig):
         """Serialize transformations."""
         return tuple(value)
 
+    # registration options
+    initialize_with_mask: bool = Field(
+        False,
+        title="Initialize with mask",
+        description="Keep elastix's automatic initialization when the target image has a mask.",
+        json_schema_extra={"in_app": True},
+    )
+    minimum_pyramid_size: int = Field(
+        0,
+        ge=0,
+        title="Minimum pyramid size",
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 uses the i2reg"
+        " default).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_initialize: bool = Field(
+        False,
+        title="Automatic start",
+        description="Start each registration from an automatically found rotation, mirroring and shift.",
+        json_schema_extra={"in_app": True},
+    )
+    auto_mask: bool = Field(
+        False,
+        title="Automatic tissue mask",
+        description="Restrict each registration to the tissue of its target image, when that has no mask.",
+        json_schema_extra={"in_app": True},
+    )
+    linear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Linear pixel size",
+        description="Pixel size (um) at which rigid, similarity and affine models finish (0 is off).",
+        json_schema_extra={"in_app": True},
+    )
+    nonlinear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Non-linear pixel size",
+        description="Pixel size (um) at which non-linear models finish (0 is off).",
+        json_schema_extra={"in_app": True},
+    )
+
+    # automatic mask options
+    mask_expand: float = Field(
+        200,
+        ge=0,
+        title="Mask expansion",
+        description="Distance (um) by which the automatic mask extends beyond the detected tissue.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_min_size: float = Field(
+        500,
+        ge=0,
+        title="Mask min. object size",
+        description="Objects (um) smaller than a square with this side length are removed from the automatic mask.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_smooth: float = Field(
+        50,
+        ge=0,
+        title="Mask smoothing",
+        description="Amount of smoothing (um) applied to the automatic mask.",
+        json_schema_extra={"in_app": False},
+    )
+    mask_simplify: float = Field(
+        25,
+        ge=0,
+        title="Mask simplification",
+        description="Maximum distance (um) between the simplified and original mask outline (0 is off).",
+        json_schema_extra={"in_app": False},
+    )
+
 
 class ValisConfig(SingleAppConfig):
     """Configuration for the viewer app."""
@@ -418,7 +483,7 @@ class ValisConfig(SingleAppConfig):
 
     # Valis options
     feature_detector: str = Field(
-        "vsgg",
+        "vsvgg",
         title="Feature detector",
         description="Feature detector.",
         json_schema_extra={
@@ -445,6 +510,14 @@ class ValisConfig(SingleAppConfig):
         False,
         title="Allow non-rigid",
         description="Allow non-rigid.",
+        json_schema_extra={
+            "in_app": True,
+        },
+    )
+    non_rigid_method: str = Field(
+        "deepflow",
+        title="Non-rigid method",
+        description="Non-rigid registration method.",
         json_schema_extra={
             "in_app": True,
         },
@@ -604,6 +677,49 @@ class RunnerConfig(SingleAppConfig):
     )
     clip: ty.Literal["ignore", "clip", "remove", "part-remove"] = Field(
         "remove", title="Clip", description="Clip.", json_schema_extra={"in_app": True}
+    )
+    initialize_with_mask: bool = Field(
+        False,
+        title="Initialize with mask",
+        description="Keep elastix's automatic initialization when the target image has a mask (Elastix projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    minimum_pyramid_size: int = Field(
+        0,
+        ge=0,
+        title="Minimum pyramid size",
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 uses the i2reg"
+        " default, Elastix projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_initialize: bool = Field(
+        False,
+        title="Automatic start",
+        description="Start each registration from an automatically found rotation, mirroring and shift (Elastix"
+        " projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_mask: bool = Field(
+        False,
+        title="Automatic tissue mask",
+        description="Restrict each registration to the tissue of its target image, when that has no mask (Elastix"
+        " projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    linear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Linear pixel size",
+        description="Pixel size (um) at which rigid, similarity and affine models finish (0 is off, Elastix projects"
+        " only).",
+        json_schema_extra={"in_app": True},
+    )
+    nonlinear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Non-linear pixel size",
+        description="Pixel size (um) at which non-linear models finish (0 is off, Elastix projects only).",
+        json_schema_extra={"in_app": True},
     )
 
 
@@ -842,6 +958,111 @@ class RegisterConfig(SingleAppConfig):
         return ViewerOrientation(value)
 
 
+class WarpConfig(BaseConfig):
+    """Model and detection settings of the landmark warp app.
+
+    Other settings (paths, display) are shared with the register app through ``RegisterConfig``.
+    """
+
+    USER_CONFIG_DIR = USER_CONFIG_DIR
+    USER_CONFIG_FILENAME = "config.warp.json"
+
+    warp_model: str = Field(
+        "affine (linear)",
+        title="Model",
+        description="Transformation model fitted to the landmarks.",
+        json_schema_extra={"in_app": False},
+    )
+    detector: str = Field(
+        "sift",
+        title="Detector",
+        description="Feature detector used for landmark detection.",
+        json_schema_extra={"in_app": False},
+    )
+    matcher: str = Field(
+        "ratio",
+        title="Matcher",
+        description="How features are paired between the images.",
+        json_schema_extra={"in_app": False},
+    )
+    match_ratio: float = Field(
+        0.8,
+        ge=0.5,
+        le=0.99,
+        title="Match ratio",
+        description="Ratio test threshold.",
+        json_schema_extra={"in_app": False},
+    )
+    selection: str = Field(
+        "neighborhood",
+        title="Selection",
+        description="How refined matches are filtered.",
+        json_schema_extra={"in_app": False},
+    )
+    preprocessing_fixed: str = Field(
+        "intensity",
+        title="Fixed preprocessing",
+        description="How the fixed image is converted to grayscale for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    preprocessing_moving: str = Field(
+        "intensity",
+        title="Moving preprocessing",
+        description="How the moving image is converted to grayscale for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    channel_fixed: str = Field(
+        "",
+        title="Fixed channel",
+        description="Name of the fixed image channel used for detection, if the image has it.",
+        json_schema_extra={"in_app": False},
+    )
+    channel_moving: str = Field(
+        "",
+        title="Moving channel",
+        description="Name of the moving image channel used for detection, if the image has it.",
+        json_schema_extra={"in_app": False},
+    )
+    max_side: int = Field(
+        2048,
+        title="Resolution",
+        description="Longest side of the downsampled images used for detection.",
+        json_schema_extra={"in_app": False},
+    )
+    max_features: int = Field(
+        5000,
+        ge=100,
+        le=50000,
+        title="Max features",
+        description="Maximum number of features detected in each image.",
+        json_schema_extra={"in_app": False},
+    )
+    ransac_threshold: float = Field(
+        4.0,
+        ge=1.0,
+        le=50.0,
+        title="RANSAC threshold",
+        description="Largest distance for a match to agree with the linear transform.",
+        json_schema_extra={"in_app": False},
+    )
+    min_inliers: int = Field(
+        10,
+        ge=3,
+        le=100,
+        title="Min matches",
+        description="Minimum number of matches that must agree with the linear transform.",
+        json_schema_extra={"in_app": False},
+    )
+    max_landmarks: int = Field(
+        100,
+        ge=3,
+        le=500,
+        title="Max landmarks",
+        description="Maximum number of detected landmark pairs.",
+        json_schema_extra={"in_app": False},
+    )
+
+
 STATE = State()
 
 APP_CONFIG: Config | None = None
@@ -919,6 +1140,17 @@ def get_register_config() -> RegisterConfig:
     if REGISTER_CONFIG is None:
         REGISTER_CONFIG = RegisterConfig(_auto_load=True)  # type: ignore[call-arg]
     return REGISTER_CONFIG
+
+
+WARP_CONFIG: WarpConfig | None = None
+
+
+def get_warp_config() -> WarpConfig:
+    """Get Landmark Warp config."""
+    global WARP_CONFIG
+    if WARP_CONFIG is None:
+        WARP_CONFIG = WarpConfig(_auto_load=True)  # type: ignore[call-arg]
+    return WARP_CONFIG
 
 
 VALIS_CONFIG: ValisConfig | None = None

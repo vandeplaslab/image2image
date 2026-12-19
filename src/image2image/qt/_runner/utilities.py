@@ -8,6 +8,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from image2image.enums import ELASTIX_PROJECT_SUFFIXES
 from image2image.qt._runner._constants import (
     REVIEW_FILENAME,
     REVIEW_STATE_FILTER,
@@ -89,7 +90,7 @@ def _preferred_project_kinds(path: Path) -> tuple[ProjectKind, ...]:
     suffix = path.suffix.lower()
     if suffix == ".valis" or name == "valis.config.json" or ".valis." in name:
         return "valis", "elastix"
-    if suffix in {".wsireg", ".i2reg"} or ".i2wsireg." in name or ".i2reg." in name:
+    if suffix in (*ELASTIX_PROJECT_SUFFIXES, ".i2reg") or ".i2wsireg." in name or ".i2reg." in name:
         return "elastix", "valis"
     if name.endswith(".config.json"):
         return "elastix", "valis"

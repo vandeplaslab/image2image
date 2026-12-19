@@ -15,16 +15,25 @@ from koyo.system import IS_MAC, IS_PYINSTALLER, is_installed
 from image2image import __version__
 
 AVAILABLE_TOOLS = [
+    "annotate",
     "launcher",
     "register",
+    "registration",
+    "fiducials",
+    "warp",
     "viewer",
     "crop",
     "elastix",
     "valis",
     "runner",
+    "validate",
     "elastix3d",
+    "serial",
     "fusion",
     "convert",
+    "volume",
+    "illumination",
+    "stains",
     "merge",
     "napari",
 ]
@@ -79,14 +88,14 @@ def _cli_setup(
     "-p",
     "--project_dir",
     help="Path to an Elastix/Valis project directory or config file, or a Fiducials project file"
-    " (for 'elastix', 'valis', or 'register' tool).",
+    " (for 'elastix', 'valis', 'fiducials', 'validate', 'serial', or 'annotate' tool).",
     type=click.Path(exists=True, resolve_path=True, file_okay=True, dir_okay=True),
     show_default=True,
 )
 @click.option(
     "-f",
     "--file",
-    help="Path to microscopy images (for 'viewer' tool).",
+    help="Path to microscopy images (for 'viewer', 'illumination', or 'stains' tool).",
     type=click.UNPROCESSED,
     show_default=True,
     multiple=True,
@@ -95,7 +104,7 @@ def _cli_setup(
 @click.option(
     "-F",
     "--file_dir",
-    help="Path to directory with microscopy images (for 'viewer' tool).",
+    help="Path to directory with microscopy images (for 'viewer', 'illumination', or 'stains' tool).",
     type=click.Path(exists=True, resolve_path=True, file_okay=False, dir_okay=True),
     show_default=True,
 )
@@ -138,13 +147,20 @@ def cli(
     \b
     Available tools:
     launcher - opens a dialog where you can launch any of the tools.
+    annotate - edits tissue classes, polygons and label objects with reviewed AI predictions
     viewer - opens a dialog where you can view images, shapes and points data
-    register - opens a dialog where you can co-register images using affine transformation
+    fiducials (aliases: registration, register) - manually align images using fiducial markers
+    warp - detect and edit landmarks, then align images with linear and nonlinear (TPS, B-spline) models
     crop - opens a dialog where you can crop (and mask) images
     elastix - opens a dialog where you can co-register whole slide images using i2reg-elastix
     valis - opens a dialog where you can co-register whole-slide images using i2reg-valis
     runner - opens a dialog where you can queue Elastix/Valis registration projects
+    validate - compares registrations using independent landmarks, masks and deformation maps
+    serial - prepares, registers and reconstructs serial sections as OME-Zarr volumes
     convert - opens a dialog where you can convert images to OME-TIFF
+    volume - assembles aligned slides and selected channels into an OME-Zarr volume
+    illumination - previews and exports dark, flat-field, and background correction
+    stains - separates brightfield stains and normalizes batches against a reference slide
     merge - opens a dialog where you can merge multiple image channels and images together
     fusion - opens a dialog where you can prepare data for image fusion
     """
@@ -163,6 +179,30 @@ def cli(
         )
     return
 
+
+from image2image.serial_cli import serial
+
+cli.add_command(serial, help_group="Registration")
+
+
+@click.command("self-test", hidden=True)
+@click.option(
+    "--record",
+    type=click.Path(dir_okay=False, writable=True),
+    default=None,
+    help="Write the modules that import in this environment to a JSON file and exit.",
+)
+def selftest(record: str | None) -> None:
+    """Check that this installation is complete: imports and image registration."""
+    from image2image.utils.selftest import record_modules, run_self_test
+
+    if record:
+        click.echo(f"Recorded {len(record_modules(record))} importable modules to {record}")
+        return
+    sys.exit(0 if run_self_test(click.echo) else 1)
+
+
+cli.add_command(selftest, help_group="Utility")
 
 merge = None
 if is_installed("image2image_io"):
@@ -445,7 +485,7 @@ def cli_convert(verbosity: float, no_color: bool) -> None:
     " information.",
 )
 def cli_register(verbosity: float, no_color: bool) -> None:
-    """Launch image2image Viewer app."""
+    """Launch the Fiducials App."""
     from image2image.main import run
 
     level = _cli_setup(verbosity, no_color)

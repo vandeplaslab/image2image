@@ -125,11 +125,11 @@ class FiducialsDialog(QtFramelessTool):
             # zoom-in on fixed data
             if not np.isnan(x_fixed):
                 view = parent.view_fixed
-                with view.viewer.camera.events.blocker():
-                    view.viewer.camera.center = (0.0, y_fixed, x_fixed)
-                    view.viewer.camera.zoom = get_register_config().zoom_factor
+                with view.viewer.scene.camera.events.blocker():
+                    view.viewer.scene.camera.center = (0.0, y_fixed, x_fixed)
+                    view.viewer.scene.camera.zoom = get_register_config().zoom_factor
                 logger.debug(
-                    f"Applied focus center=({y_fixed:.1f}, {x_fixed:.1f}) zoom={view.viewer.camera.zoom:.3f}"
+                    f"Applied focus center=({y_fixed:.1f}, {x_fixed:.1f}) zoom={view.viewer.scene.camera.zoom:.3f}"
                     " on fixed data"
                 )
             else:
@@ -142,19 +142,23 @@ class FiducialsDialog(QtFramelessTool):
             # zoom-in on moving data
             if not np.isnan(x_moving):
                 view = parent.view_moving
-                with view.viewer.camera.events.blocker():
-                    view.viewer.camera.center = (0.0, y_moving, x_moving)
-                    view.viewer.camera.zoom = (
+                with view.viewer.scene.camera.events.blocker():
+                    view.viewer.scene.camera.center = (0.0, y_moving, x_moving)
+                    view.viewer.scene.camera.zoom = (
                         get_register_config().zoom_factor * parent.transform_model.moving_to_fixed_ratio
                     )
                 logger.debug(
-                    f"Applied focus center=({y_moving:.1f}, {x_moving:.1f}) zoom={view.viewer.camera.zoom:.3f}"
+                    f"Applied focus center=({y_moving:.1f}, {x_moving:.1f}) zoom={view.viewer.scene.camera.zoom:.3f}"
                     " on moving data"
                 )
             else:
                 logger.debug("Moving point was NaN - can't zoom-in on the point.")
         else:
             logger.debug("No fiducial points to zoom-in on.")
+
+    def _extra_values(self, _row: int) -> list[str]:
+        """Return values for columns that subclasses append to TABLE_CONFIG."""
+        return []
 
     def on_load(self, _evt: ty.Any = None) -> None:
         """On load."""
@@ -174,7 +178,7 @@ class FiducialsDialog(QtFramelessTool):
 
         data = []
         for index, row in enumerate(array, start=1):
-            data.append([True, str(index), *map(_str_fmt, row)])
+            data.append([True, str(index), *map(_str_fmt, row), *self._extra_values(index - 1)])
 
         # get the current selection
         model_index = self.table.selectionModel().currentIndex()

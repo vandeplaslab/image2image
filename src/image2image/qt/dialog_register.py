@@ -26,7 +26,7 @@ from qtextra.widgets.qt_toolbar_mini import QtMiniToolbar
 from qtextraplot._napari.image.wrapper import NapariImageView
 from qtpy.QtCore import Qt, Signal  # type: ignore[attr-defined]
 from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMenuBar, QSizePolicy, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMenuBar, QSizePolicy, QSplitter, QVBoxLayout, QWidget
 from superqt.utils import ensure_main_thread, qdebounced
 
 import image2image.constants as C
@@ -37,6 +37,7 @@ from image2image.models.data import DataModel
 from image2image.models.transformation import Transformation
 from image2image.qt._dialog_base import BasePluginMixin, Window
 from image2image.qt._dialogs._select import FixedWidget, MovingWidget
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import (
     PIXEL_UNITS,
     _get_text_data,
@@ -306,12 +307,12 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         connect(self._moving_widget.dset_dlg.evt_iter_add, self.on_add_temporary_to_viewer, state=state)
 
         # views
-        connect(self.view_fixed.viewer.camera.events, self.on_sync_views_fixed, state=state)
+        connect(self.view_fixed.viewer.scene.camera.events, self.on_sync_views_fixed, state=state)
         connect(self.view_fixed.viewer.events.status, self._status_changed, state=state)
         connect(
             self.view_fixed.viewer.layers.events.removed, partial(self.on_layer_removed, which="fixed"), state=state
         )
-        connect(self.view_moving.viewer.camera.events, self.on_sync_views_moving, state=state)
+        connect(self.view_moving.viewer.scene.camera.events, self.on_sync_views_moving, state=state)
         connect(self.view_moving.viewer.events.status, self._status_changed, state=state)
         connect(
             self.view_moving.viewer.layers.events.removed, partial(self.on_layer_removed, which="moving"), state=state
@@ -554,7 +555,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def get_current_fixed_reader(self) -> ty.Any:
         """Get current reader."""
         try:
-            reader = next(self.fixed_model.wrapper.reader_iter())  # type: ignore[union-attr]
+            reader = next(self.fixed_model.wrapper.reader_iter(), None)  # type: ignore[union-attr]
         except AttributeError:
             return None
         else:
@@ -1241,8 +1242,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
     def on_set_focus(self) -> None:
         """Lock current focus to specified range."""
-        self.zoom.setValue(self.view_fixed.viewer.camera.zoom)
-        _, y, x = self.view_fixed.viewer.camera.center
+        self.zoom.setValue(self.view_fixed.viewer.scene.camera.zoom)
+        _, y, x = self.view_fixed.viewer.scene.camera.center
         self.x_center.setValue(x)
         self.y_center.setValue(y)
 
@@ -1251,8 +1252,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         if all(v == 1.0 for v in [self.zoom.value(), self.x_center.value(), self.y_center.value()]):
             logger.warning("Please specify zoom and center first.")
             return
-        self.view_fixed.viewer.camera.center = (0.0, self.y_center.value(), self.x_center.value())
-        self.view_fixed.viewer.camera.zoom = self.zoom.value()
+        self.view_fixed.viewer.scene.camera.center = (0.0, self.y_center.value(), self.x_center.value())
+        self.view_fixed.viewer.scene.camera.zoom = self.zoom.value()
         logger.trace(
             f"Applied focus center=({self.y_center.value():.1f}, {self.x_center.value():.1f})"
             f" zoom={self.zoom.value():.3f}"
@@ -1340,7 +1341,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             if from_which == "fixed":
                 func = self.transform_model.inverse
                 after_func = partial(self.transform_model.apply_moving_initial_transform, inverse=False)
-                camera = self.view_fixed.viewer.camera
+                camera = self.view_fixed.viewer.scene.camera
                 callback = self.on_sync_views_moving
                 other_view = self.view_moving
                 ratio = self.transform_model.moving_to_fixed_ratio
@@ -1348,7 +1349,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
                 func = self.transform_model
                 before_func = partial(self.transform_model.apply_moving_initial_transform, inverse=True)
                 callback = self.on_sync_views_fixed
-                camera = self.view_moving.viewer.camera
+                camera = self.view_moving.viewer.scene.camera
                 other_view = self.view_fixed
                 ratio = self.transform_model.fixed_to_moving_ratio
 
@@ -1358,9 +1359,9 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             transformed_center = before_func(center)  # type: ignore[no-untyped-call]
             transformed_center = func(transformed_center)
             transformed_center = after_func(transformed_center)[0]  # type: ignore[no-untyped-call]
-            with other_view.viewer.camera.events.blocker(callback):
-                other_view.viewer.camera.zoom = zoom
-                other_view.viewer.camera.center = (0.0, transformed_center[0], transformed_center[1])
+            with other_view.viewer.scene.camera.events.blocker(callback):
+                other_view.viewer.scene.camera.zoom = zoom
+                other_view.viewer.scene.camera.center = (0.0, transformed_center[0], transformed_center[1])
             logger.trace(f"Synchronized views: {from_which} -> {to_which}")
 
     def on_update_config(self, _: ty.Any = None) -> None:
@@ -1373,11 +1374,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def _setup_ui(self) -> None:
         """Create panel."""
         self._setup_statusbar_widgets()
-        view_layout = self._make_image_layout()
+        view_widget = QWidget()
+        view_widget.setLayout(self._make_image_layout())
 
         side_widget = QWidget()
-        side_widget.setMinimumWidth(400)
-        side_widget.setMaximumWidth(400)
 
         self.import_project_btn = hp.make_btn(
             side_widget,
@@ -1405,7 +1405,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             "<need more points>",
             bold=True,
             object_name="reg_error",
-            tooltip="Error is estimated by computing the square root of the sum of squared errors. Value is <b>red</b>"
+            tooltip="Fitting residual: square root of the sum of squared landmark errors. "
+            "This is not independent validation accuracy. Value is <b>red</b>"
             " if the error is larger than half of the moving image resolution (off by half a pixel).",
         )
         self.transform_info = hp.make_label(side_widget, "", wrap=True)
@@ -1515,20 +1516,17 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         side_layout.addRow(hp.make_h_layout(self.close_btn, self.export_project_btn, stretch_id=(1,), spacing=2))
         side_layout.addRow(hidden_settings)
         side_layout.addRow(hp.make_h_line_with_text("About transformation"))
-        side_layout.addRow(hp.make_label(self, "Estimated error"), self.transform_error)
+        side_layout.addRow(hp.make_label(self, "Fitting error - root-sum-square"), self.transform_error)
         side_layout.addRow(self.transform_info)
         side_layout.addRow(hp.make_spacer_widget())
 
-        layout = QHBoxLayout()
-        layout.setSpacing(1)
-        layout.addLayout(view_layout, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(layout, stretch=True)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(view_widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
+        hp.make_h_layout(splitter, parent=self, margin=0)
 
     def on_close(self, force: bool = False) -> None:
         """Close project and clear all data."""
@@ -1593,7 +1591,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             menu=menu_file,
             func=self._moving_widget.on_select_dataset,
         )
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # Tools menu
         menu_tools = self._make_tools_menu()
@@ -1664,10 +1662,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
     def _make_fixed_view(self) -> QHBoxLayout:
         self.view_fixed = self._make_image_view(self, add_toolbars=False, disable_new_layers=True)
-        self.view_fixed.viewer.text_overlay.text = "Fixed"
-        self.view_fixed.viewer.text_overlay.position = "top_left"
-        self.view_fixed.viewer.text_overlay.font_size = 10
-        self.view_fixed.viewer.text_overlay.visible = True
+        self.view_fixed.viewer.canvas.overlays.text.text = "Fixed"
+        self.view_fixed.viewer.canvas.overlays.text.position = "top_left"
+        self.view_fixed.viewer.canvas.overlays.text.font_size = 10
+        self.view_fixed.viewer.canvas.overlays.text.visible = True
         self.view_fixed.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
 
         toolbar = QtMiniToolbar(self, Qt.Orientation.Vertical, add_spacer=True, icon_size="normal")
@@ -1740,10 +1738,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
     def _make_moving_view(self) -> QHBoxLayout:
         self.view_moving = self._make_image_view(self, add_toolbars=False, disable_new_layers=True)
-        self.view_moving.viewer.text_overlay.text = "Moving"
-        self.view_moving.viewer.text_overlay.position = "top_left"
-        self.view_moving.viewer.text_overlay.font_size = 10
-        self.view_moving.viewer.text_overlay.visible = True
+        self.view_moving.viewer.canvas.overlays.text.text = "Moving"
+        self.view_moving.viewer.canvas.overlays.text.position = "top_left"
+        self.view_moving.viewer.canvas.overlays.text.font_size = 10
+        self.view_moving.viewer.canvas.overlays.text.visible = True
         self.view_moving.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
 
         toolbar = QtMiniToolbar(self, Qt.Orientation.Vertical, add_spacer=True, icon_size="normal")
@@ -2076,7 +2074,7 @@ class ImageRegistrationWindow(Window):
         self.CONFIG: RegisterConfig = get_register_config()
         super().__init__(
             parent,
-            f"image2image: Registration app (v{__version__})",
+            f"image2image: Fiducials App (v{__version__})",
             delay_events=True,
             run_check_version=run_check_version,
         )
@@ -2128,7 +2126,7 @@ class ImageRegistrationWindow(Window):
             func=self.plugin.on_save_to_project,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # Tools menu
         menu_tools = self._make_tools_menu()
@@ -2139,6 +2137,7 @@ class ImageRegistrationWindow(Window):
             menu=menu_tools,
             func=self.plugin.on_show_shortcuts,
         )
+        hp.make_menu_item(self, "Validate registration...", menu=menu_tools, func=self.on_validate_registration)
 
         self.menubar = QMenuBar(self)
         self.menubar.addAction(menu_file.menuAction())
@@ -2147,6 +2146,35 @@ class ImageRegistrationWindow(Window):
         self.menubar.addAction(self._make_config_menu().menuAction())
         self.menubar.addAction(self._make_help_menu().menuAction())
         self.setMenuBar(self.menubar)
+
+    def on_validate_registration(self) -> None:
+        """Save a frozen registration snapshot and open it in the independent validation app."""
+        from qtpy.QtWidgets import QFileDialog
+
+        transform = self.plugin.transform_model
+        if not transform.is_valid():
+            hp.warn_pretty(self, "Compute a registration before opening validation.")
+            return
+        moving_key = self.plugin._get_moving_key()
+        if not moving_key:
+            return
+        data = transform.to_dict(moving_key=moving_key)
+        if len(data["fixed_paths"]) != 1 or len(data["moving_paths"]) != 1:
+            hp.warn_pretty(self, "Validation requires one fixed image and one moving image.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save registration snapshot for validation",
+            "registration-validation.i2r.json",
+            "Register (*.i2r.json)",
+        )
+        if path:
+            from koyo.json import write_json
+
+            if not path.endswith(".i2r.json"):
+                path += ".i2r.json"
+            write_json(path, data)
+            self.on_open_validate("--project_dir", path)
 
     def _make_statusbar(self) -> None:
         """Make status bar."""

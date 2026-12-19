@@ -20,7 +20,7 @@ from qtextra.utils.utilities import connect
 from qtextra.widgets.qt_label_icon import QtPulsingAttentionLabel
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QSplitter, QWidget
 from superqt import ensure_main_thread
 from superqt.utils import GeneratorWorker, create_worker
 
@@ -563,14 +563,12 @@ class ImageCropWindow(SingleViewerMixin):
             copy_layer_spatial_calibration(layer, image_layers[0])
         return layer
 
-    def _setup_ui(self):
+    def _setup_ui(self) -> None:
         """Create panel."""
         settings_widget = QWidget(self)
-        settings_widget.setMinimumWidth(400)
-        settings_widget.setMaximumWidth(400)
 
         self.view = self._make_image_view(
-            self, add_toolbars=False, allow_extraction=False, disable_controls=True, disable_new_layers=True
+            self, add_toolbars=True, allow_extraction=False, disable_controls=True, disable_new_layers=True
         )
         self.view.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
         self._image_widget = LoadWidget(
@@ -733,17 +731,13 @@ class ImageCropWindow(SingleViewerMixin):
         side_layout.addRow(self.view.widget.layers)
         side_layout.addRow(self.view.widget.viewerButtons)
 
-        widget = QWidget()  # noqa
-        self.setCentralWidget(widget)
-        layout = QHBoxLayout()
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(settings_widget)
-
-        main_layout = QVBoxLayout(widget)
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(layout, stretch=True)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(settings_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
+        self.setCentralWidget(splitter)
 
         # extra settings
         self._make_menu()

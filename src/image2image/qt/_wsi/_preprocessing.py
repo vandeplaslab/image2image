@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import typing as ty
 from copy import deepcopy
 from functools import partial
@@ -26,52 +27,41 @@ def get_methods_for_modality(modality: Modality) -> list[str]:
     """Select options that are appropriate for the modality."""
 
     def _maybe_pop(option: str) -> None:
-        if option not in options:
-            options.pop(options.index(option))
+        if option in options:
+            options.remove(option)
 
     options = [
         "NoProcessing",
         "I2RegPreprocessor",
         "OD",
         "ColorfulStandardizer",  # only for RGB
+        "Luminosity",  # only for RGB
+        "BgColorDistance",  # only for RGB
+        "StainFlattener",  # only for RGB
+        "Gray",  # only for RGB
+        "JCDist",  # only for RGB
+        "ColorDeconvolver",  # only for RGB
+        "HEDeconvolution",  # only for RGB
+        "ChannelGetter",
+        "MaxIntensityProjection",
+    ]
+    rgb_only = [
+        "ColorfulStandardizer",
         "Luminosity",
         "BgColorDistance",
         "StainFlattener",
         "Gray",
-        "ChannelGetter (no preview)",
-        "HEDeconvolution (no preview)",  # only for RGB
-        "HEPreprocessing (no preview)",  # only for RGB
-        "MaxIntensityProjection (no preview)",
+        "JCDist",
+        "ColorDeconvolver",
+        "HEDeconvolution",
     ]
-    # if not rgb, remove a couple of options
     to_pop = []
+    # if not rgb, remove a couple of options
     if len(modality.channel_names) != 3 and "R" not in modality.channel_names:
-        to_pop.extend(
-            [
-                "ColorfulStandardizer",
-                "Luminosity",
-                "BgColorDistance",
-                "StainFlattener",
-                "Gray",
-                "HEDeconvolution (no preview)",
-                "HEPreprocessing (no preview)",
-            ]
-        )
+        to_pop.extend(rgb_only)
+    # the other methods are image2image-valis processors
     if not STATE.allow_valis:
-        to_pop.extend(
-            [
-                "OD",
-                "ColorfulStandardizer",
-                "Luminosity",
-                "BgColorDistance",
-                "StainFlattener",
-                "Gray",
-                "ChannelGetter (no preview)",
-                "HEDeconvolution (no preview)",
-                "HEPreprocessing (no preview)",
-                "MaxIntensityProjection (no preview)",
-            ]
-        )
+        to_pop.extend(options[2:])
     for option in set(to_pop):
         _maybe_pop(option)
     return options
@@ -149,15 +139,15 @@ class PreprocessingDialog(QtFramelessTool):
         parent: QWidget | None = None,
         locked: bool = False,
         valis: bool = False,
-        magic_targets: ty.Callable[[], ty.Iterable[Modality]] | None = None,
+        translation_targets: ty.Callable[[], ty.Iterable[Modality]] | None = None,
     ):
         self.valis = valis
         self.color = color
         self.modality = modality
-        self._magic_targets = magic_targets
-        self._magic_worker: FunctionWorker[tuple[float, float]] | None = None
-        self._magic_cancelled = False
-        self._magic_widget_state: dict[QWidget, bool] | None = None
+        self._translation_targets = translation_targets
+        self._auto_translate_worker: FunctionWorker[tuple[float, float]] | None = None
+        self._auto_translate_cancelled = False
+        self._auto_translate_widget_state: dict[QWidget, bool] | None = None
         super().__init__(parent)
         self.setMinimumWidth(self.MINIMUM_WIDTH)
         self.setMaximumWidth(self.MAXIMUM_WIDTH)
@@ -168,8 +158,6 @@ class PreprocessingDialog(QtFramelessTool):
         self.set_from_model()
         self.lock(locked)
         self.on_toggle_available()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = True
 
     def lock(self, lock: bool) -> None:
         """Lock/unlock widgets."""
@@ -188,7 +176,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.translate_y,
             self.translate_up,
             self.translate_down,
-            self.magic_btn,
+            self.auto_translate_btn,
             disabled=lock,
         )
 
@@ -201,12 +189,13 @@ class PreprocessingDialog(QtFramelessTool):
             self.equalize_check,
             self.contrast_check,
             self.invert_check,
+            self.clip_spin,
             disabled=self.method.currentText() != "I2RegPreprocessor",
         )
         hp.disable_widgets(
             self.channel_table,
             self.filter_by_channel,
-            disabled=self.method.currentText() not in ["I2RegPreprocessor", "MaxIntensityProjection (no preview)"],
+            disabled=self.method.currentText() not in ["I2RegPreprocessor", "MaxIntensityProjection"],
         )
 
     @qdebounced(timeout=500, leading=False)
@@ -229,13 +218,12 @@ class PreprocessingDialog(QtFramelessTool):
 
         with self.setting_config():
             self._title_label.setText(f"{self.modality.name}")
-            method = {
-                None: "NoProcessing",
-                "None": "NoProcessing",
-                "ChannelGetter": "ChannelGetter (no preview)",
-                "HEPreprocessing": "HEPreprocessing (no preview)",
-                "MaxIntensityProjection": "MaxIntensityProjection (no preview)",
-            }.get(self.preprocessing.method, self.preprocessing.method)
+            method = {None: "NoProcessing", "None": "NoProcessing"}.get(
+                self.preprocessing.method, self.preprocessing.method
+            )
+            # keep a saved method visible even if it's not offered for this modality, so that it's not overwritten
+            if self.method.findText(method) == -1:
+                self.method.addItem(method)
             self.method.setCurrentText(method)
             image_type = {"BF": 0, "FL": 1}[self.preprocessing.image_type.value]
             self.type_choice_toggle.value = ["Brightfield", "Fluorescence"][image_type]
@@ -245,8 +233,9 @@ class PreprocessingDialog(QtFramelessTool):
             self.contrast_check.setChecked(self.preprocessing.contrast_enhance)
             self.equalize_check.setChecked(self.preprocessing.equalize_histogram)
             self.invert_check.setChecked(self.preprocessing.invert_intensity)
+            self.clip_spin.setValue(self.preprocessing.clip_percentile or 0)
             # spatial
-            flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 1}.get(self.preprocessing.flip, 0)
+            flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 2}.get(self.preprocessing.flip, 0)
             self.flip_choices_toggle.value = ["None", "Horizontal", "Vertical"][flip]
             self.translate_x.setValue(self.preprocessing.translate_x)
             self.translate_y.setValue(self.preprocessing.translate_y)
@@ -258,7 +247,8 @@ class PreprocessingDialog(QtFramelessTool):
     def set_selected_channels(self) -> None:
         """Set selected channels."""
         channel_names = self.modality.channel_names
-        channel_ids = self.preprocessing.channel_indices
+        # no channel indices means that all channels are used, so reflect that in the table
+        channel_ids = self.preprocessing.channel_indices or list(range(len(channel_names)))
 
         data = []
         for i, name in enumerate(channel_names):
@@ -266,11 +256,11 @@ class PreprocessingDialog(QtFramelessTool):
         self.channel_table.reset_data()
         self.channel_table.add_data(data)
 
-    def get_selected_channels(self) -> tuple[list[str], list[int]]:
-        """Get selected channels."""
+    def get_selected_channels(self) -> tuple[list[int], list[str]]:
+        """Get selected channel indices and all channel names (in the reader's order)."""
         checked = self.channel_table.get_all_checked()
-        channel_names = self.channel_table.get_col_data(self.TABLE_CONFIG.channel_name)
-        return [self.channel_table.get_value(self.TABLE_CONFIG.channel_index, i) for i in checked], channel_names
+        channel_ids = sorted(self.channel_table.get_value(self.TABLE_CONFIG.channel_index, i) for i in checked)
+        return channel_ids, list(self.modality.channel_names)
 
     def on_update_model(self, _: ty.Any = None) -> None:
         """Update model."""
@@ -278,19 +268,15 @@ class PreprocessingDialog(QtFramelessTool):
             return
         image_type = self.type_choice_toggle.value.lower()
         background_subtract = self.background_toggle.value.lower()
-        method = self.method.currentText()
-        if "(no preview)" in method:
-            method = method.split(" (no preview)")[0]
-            logger.warning(f"Method {method} does not support previewing.")
-        self.preprocessing.method = method
+        self.preprocessing.method = self.method.currentText()
         self.preprocessing.image_type = {"brightfield": "BF", "fluorescence": "FL"}[image_type]
         self.preprocessing.background_subtract = background_subtract
-        self.preprocessing.max_intensity_projection = True
         self.preprocessing.contrast_enhance = self.contrast_check.isChecked()
         self.preprocessing.equalize_histogram = self.equalize_check.isChecked()
         self.preprocessing.invert_intensity = self.invert_check.isChecked()
+        # 0 is shown as "Off"
+        self.preprocessing.clip_percentile = self.clip_spin.value() or None
         self.preprocessing.channel_indices, self.preprocessing.channel_names = self.get_selected_channels()
-        self.preprocessing.as_uint8 = True
         self.evt_update.emit(self.preprocessing)
         self.on_preview_preprocessing()
 
@@ -319,16 +305,14 @@ class PreprocessingDialog(QtFramelessTool):
         self.preprocessing = handle_default(text, self.preprocessing, valis=self.valis)
         self.set_from_model()
         self.evt_update.emit(self.preprocessing)
-        self.evt_preview_transform_preprocessing.emit(self.modality, self.preprocessing)
+        if self.preview_check.isChecked():
+            self.evt_preview_transform_preprocessing.emit(self.modality, self.preprocessing)
         self.on_preview_preprocessing()
 
     def on_accept(self) -> None:
         """Accept."""
         self.evt_update.emit(self.preprocessing)
         self.evt_set_preprocessing.emit(self.preprocessing)
-        parent = self.parent()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = False
         self.close()
 
     def on_close(self) -> None:
@@ -340,17 +324,14 @@ class PreprocessingDialog(QtFramelessTool):
             "<br><b>Are you sure you wish to continue?</b>",
         ):
             return False
-        self._cancel_magic()
+        self._cancel_auto_translate()
         self.evt_update.emit(self.modality.preprocessing)
-        parent = self.parent()
-        if parent and hasattr(parent, "previewing"):
-            parent.previewing = False
         self.close()
         return None
 
     def on_rotate(self, value: int, **_kwargs: ty.Any) -> None:
-        """Increment rotation by specified value."""
-        self.rotate_spin.setValue(self.rotate_spin.value() + value)
+        """Increment rotation by specified value, wrapping around at +/-360 degrees (same as the model)."""
+        self.rotate_spin.setValue(math.fmod(self.rotate_spin.value() + value, 360))
 
     def on_translate_x(self, value: int) -> None:
         """Increment translation(x) by specified value."""
@@ -360,17 +341,17 @@ class PreprocessingDialog(QtFramelessTool):
         """Increment translation(y) by specified value."""
         self.translate_y.setValue(self.translate_y.value() + value)
 
-    def on_magic(self) -> None:
+    def on_auto_translate(self) -> None:
         """Select a target image and estimate the translation in a worker."""
-        if self._magic_worker is not None:
+        if self._auto_translate_worker is not None:
             return
         targets = (
-            {target.name: target for target in self._magic_targets() if target != self.modality}
-            if self._magic_targets
+            {target.name: target for target in self._translation_targets() if target != self.modality}
+            if self._translation_targets
             else {}
         )
         if not targets:
-            hp.warn_pretty(self, "Load another image before using Magic translation.", "No target image")
+            hp.warn_pretty(self, "Load another image before using auto-translation.", "No target image")
             return
 
         from qtextra.widgets.qt_select_one import QtScrollablePickOption
@@ -382,22 +363,22 @@ class PreprocessingDialog(QtFramelessTool):
             orientation="vertical",
         )
         dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
-        hp.show_in_center_of_screen(dialog)
+        hp.show_above_widget(dialog, self.auto_translate_btn)
         if dialog.exec_() != QDialog.DialogCode.Accepted:
             return
         target = targets.get(dialog.option)
         if target is None or target.preprocessing is None:
             hp.warn_pretty(self, "The selected target does not have preprocessing settings.", "Invalid target")
             return
-        self._start_magic(target)
+        self._start_auto_translate(target)
 
-    def _start_magic(self, target: Modality) -> None:
+    def _start_auto_translate(self, target: Modality) -> None:
         """Start a background translation estimate against ``target``."""
-        from image2image_reg.elastix.magic import estimate_translation
+        from image2image_reg.elastix.auto_translate import estimate_translation
 
-        self._magic_cancelled = False
-        self._set_magic_busy(True)
-        self._magic_worker = create_worker(
+        self._auto_translate_cancelled = False
+        self._set_auto_translate_busy(True)
+        self._auto_translate_worker = create_worker(
             estimate_translation,
             self.modality,
             target,
@@ -405,40 +386,38 @@ class PreprocessingDialog(QtFramelessTool):
             deepcopy(target.preprocessing),
             _start_thread=True,
             _connect={
-                "returned": self._on_magic_finished,
-                "errored": self._on_magic_error,
-                "finished": self._on_magic_worker_finished,
+                "returned": self._on_auto_translate_finished,
+                "errored": self._on_auto_translate_error,
+                "finished": self._on_auto_translate_worker_finished,
             },
         )
 
-    def _set_magic_busy(self, busy: bool) -> None:
-        """Disable editing controls while a Magic estimate is running."""
+    def _set_auto_translate_busy(self, busy: bool) -> None:
+        """Disable editing controls while a translation estimate is running."""
         if busy:
-            self._magic_widget_state = {
-                widget: widget.isEnabled()
-                for widget in self.findChildren(QWidget)
-                if widget is not self.cancel_btn
+            self._auto_translate_widget_state = {
+                widget: widget.isEnabled() for widget in self.findChildren(QWidget) if widget is not self.cancel_btn
             }
-            for widget in self._magic_widget_state:
+            for widget in self._auto_translate_widget_state:
                 widget.setEnabled(False)
             self.cancel_btn.setEnabled(True)
-            self.magic_btn.setText("Working...")
+            self.auto_translate_btn.setText("Working...")
             return
-        if self._magic_widget_state is not None:
-            for widget, enabled in self._magic_widget_state.items():
+        if self._auto_translate_widget_state is not None:
+            for widget, enabled in self._auto_translate_widget_state.items():
                 widget.setEnabled(enabled)
-        self._magic_widget_state = None
-        self.magic_btn.setText("")
+        self._auto_translate_widget_state = None
+        self.auto_translate_btn.setText("")
 
-    def _cancel_magic(self) -> None:
-        """Discard a running Magic result when the dialog closes."""
-        self._magic_cancelled = True
-        if self._magic_worker is not None:
-            self._magic_worker.quit()
+    def _cancel_auto_translate(self) -> None:
+        """Discard a running auto-translation result when the dialog closes."""
+        self._auto_translate_cancelled = True
+        if self._auto_translate_worker is not None:
+            self._auto_translate_worker.quit()
 
-    def _on_magic_finished(self, translation: tuple[float, float]) -> None:
+    def _on_auto_translate_finished(self, translation: tuple[float, float]) -> None:
         """Apply a completed translation estimate to the current dialog state."""
-        if self._magic_cancelled:
+        if self._auto_translate_cancelled:
             return
         translate_x, translate_y = translation
         with self.setting_config():
@@ -446,16 +425,29 @@ class PreprocessingDialog(QtFramelessTool):
             self.translate_y.setValue(round(translate_y))
         self.on_update_transform_model()
 
-    def _on_magic_error(self, exception: Exception) -> None:
-        """Report a failed Magic estimate without changing the translation."""
-        if not self._magic_cancelled:
-            logger.exception("Magic translation failed: {}", exception)
-            hp.warn_pretty(self, str(exception), "Magic translation failed")
+    def _on_auto_translate_error(self, exception: Exception) -> None:
+        """Report a failed translation estimate without changing the translation."""
+        if not self._auto_translate_cancelled:
+            logger.exception("Auto-translation failed: {}", exception)
+            hp.warn_pretty(self, str(exception), "Auto-translation failed")
 
-    def _on_magic_worker_finished(self) -> None:
-        """Restore editing controls after a Magic worker exits."""
-        self._magic_worker = None
-        self._set_magic_busy(False)
+    def _on_auto_translate_worker_finished(self) -> None:
+        """Restore editing controls after an auto-translation worker exits."""
+        self._auto_translate_worker = None
+        self._set_auto_translate_busy(False)
+
+    def on_auto_clip(self) -> None:
+        """Select clip intensity from a couple of common values."""
+        menu = hp.make_menu(self)
+        hp.make_menu_from_options(
+            self, menu, ["0%", "75%", "95%", "97.5%", "99%", "99.5%"], func=self._on_set_clip_intensity
+        )
+        hp.show_below_widget(menu, self.auto_clip)
+
+    def _on_set_clip_intensity(self, intensity: str) -> None:
+        """Set clip intensity."""
+        intensity = float(intensity.strip("%"))
+        self.clip_spin.setValue(intensity)
 
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QFormLayout:
@@ -536,6 +528,29 @@ class PreprocessingDialog(QtFramelessTool):
             func=self.on_update_model,
         )
         self.invert_check = hp.make_checkbox(self, "", tooltip="Invert intensity", func=self.on_update_model)
+        self.clip_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.1,
+            n_decimals=2,
+            value=0,
+            special_value="Off",
+            tooltip="Upper intensity percentile used when converting the image to 8-bit, e.g. 99.5.<br>Brighter pixels"
+            " (debris, saturated spots) are clipped so they don't compress the tissue into a few grey levels."
+            "<br>Off uses the image minimum and maximum.<br>Has no effect on RGB images (e.g. H&E or PAS), which"
+            " are converted to greyscale instead.",
+            func=self.on_update_model,
+        )
+        self.auto_clip = hp.make_qta_btn(
+            self,
+            "magic",
+            tooltip="Estimate the upper intensity percentile to use for clipping.",
+            func=self.on_auto_clip,
+            size_preset="normal",
+            standout=True,
+        )
+
         self.channel_table = QtCheckableTableView(
             self, config=self.TABLE_CONFIG, enable_all_check=True, sortable=True, double_click_to_check=True
         )
@@ -603,8 +618,6 @@ class PreprocessingDialog(QtFramelessTool):
             suffix="µm",
             tooltip="Translate Y",
             func=self.on_update_transform_model,
-            size_preset="normal",
-            standout=True,
         )
         self.translate_up = hp.make_qta_btn(
             self,
@@ -627,7 +640,7 @@ class PreprocessingDialog(QtFramelessTool):
         self.rotate_bck = hp.make_qta_btn(
             self,
             "rotate_left",
-            tooltip="Rotate (counter-clockwise) -90 degrees.\nRight-click will rotate -15 degrees.",
+            tooltip="Subtract 15 degrees from the counter-clockwise rotation.\nRight-click will subtract 90 degrees.",
             func=partial(self.on_rotate, value=-15),
             func_menu=lambda _: self.on_rotate(value=-90),
             size_preset="normal",
@@ -636,7 +649,7 @@ class PreprocessingDialog(QtFramelessTool):
         self.rotate_fwd = hp.make_qta_btn(
             self,
             "rotate_right",
-            tooltip="Rotate (clockwise) 90 degrees.\nRight-click will rotate 15 degrees.",
+            tooltip="Add 15 degrees to the counter-clockwise rotation.\nRight-click will add 90 degrees.",
             func=partial(self.on_rotate, value=15),
             func_menu=lambda _: self.on_rotate(value=90),
             size_preset="normal",
@@ -655,11 +668,11 @@ class PreprocessingDialog(QtFramelessTool):
         self.downsample_spin = hp.make_int_spin_box(
             self, default=1, minimum=1, maximum=10, tooltip="Downsample", func=self.on_update_transform_model
         )
-        self.magic_btn = hp.make_qta_btn(
+        self.auto_translate_btn = hp.make_qta_btn(
             self,
             "magic",
             tooltip="Estimate translation to overlap this image with another loaded image.",
-            func=self.on_magic,
+            func=self.on_auto_translate,
             size_preset="normal",
             standout=True,
         )
@@ -668,7 +681,10 @@ class PreprocessingDialog(QtFramelessTool):
         self.apply_btn = hp.make_btn(self, "Apply", func=self.on_accept)
         self.cancel_btn = hp.make_btn(self, "Cancel", func=self.on_close)
 
-        _, title_layout = self._make_close_handle("Preprocessing")
+        close_btn, title_layout = self._make_close_handle("Preprocessing")
+        # route the title-bar close button through `on_close` so that changes are confirmed and reverted
+        close_btn.clicked.disconnect()
+        close_btn.clicked.connect(self.on_close)
         color_icon = hp.make_swatch(self, self.color, tooltip="Color of the modality (for reference only).")
         color_icon.setEnabled(False)
         title_layout.insertWidget(0, color_icon)
@@ -702,6 +718,9 @@ class PreprocessingDialog(QtFramelessTool):
         layout.addRow("Image type", self.type_choice_toggle)
         layout.addRow("Histogram equalization", self.equalize_check)
         layout.addRow("Contrast enhancement", self.contrast_check)
+        layout.addRow(
+            "Clip intensity (percentile)", hp.make_h_layout(self.clip_spin, self.auto_clip, stretch_id=(0,), spacing=1)
+        )
         layout.addRow("Background subtraction", self.background_toggle)
         layout.addRow("Invert intensity", self.invert_check)
         layout.addRow(self.channel_table)
@@ -719,7 +738,7 @@ class PreprocessingDialog(QtFramelessTool):
                 self.translate_x,
                 self.translate_left,
                 self.translate_right,
-                self.magic_btn,
+                self.auto_translate_btn,
                 stretch_id=(1,),
                 margin=0,
                 spacing=0,

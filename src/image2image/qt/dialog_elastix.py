@@ -6,28 +6,36 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from koyo.secret import hash_parameters
-from koyo.timer import MeasureTimer
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.config import THEMES
 from qtextra.queue.popup import QUEUE
 from qtextra.queue.task import Task
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QSizePolicy, QWidget
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QSizePolicy, QSplitter, QWidget
 
+import image2image.constants as C
 from image2image import __version__
 from image2image.config import get_elastix_config
-from image2image.enums import ALLOWED_ELASTIX_FORMATS, ALLOWED_PROJECT_ELASTIX_FORMATS, PYRAMID_TO_LEVEL
+from image2image.enums import (
+    ALLOWED_ELASTIX_FORMATS,
+    ALLOWED_PROJECT_ELASTIX_FORMATS,
+    ELASTIX_PROJECT_SUFFIX,
+    ELASTIX_PROJECT_SUFFIXES,
+    PYRAMID_TO_LEVEL,
+)
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
 from image2image.qt._wsi._paths import RegistrationMap
-from image2image.utils.utilities import MICROMETER_UNITS, get_i2reg_path, pad_str
+from image2image.utils.utilities import get_i2reg_path, pad_str
 from image2image.utils.valis import guess_preprocessing
 
 if ty.TYPE_CHECKING:
+    import numpy as np
+    from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.elastix import ElastixReg
 
@@ -44,8 +52,19 @@ def make_registration_task(
     rename: bool = True,
     clip: str = "remove",
     cli_command_func: ty.Callable | None = get_i2reg_path,
+    initialize_with_mask: bool = False,
+    minimum_pyramid_size: int = 0,
+    auto_initialize: bool = False,
+    auto_mask: bool = False,
+    linear_pixel_size: float = 0.0,
+    nonlinear_pixel_size: float = 0.0,
 ) -> Task:
-    """Make registration task."""
+    """Make registration task.
+
+    `initialize_with_mask`, `minimum_pyramid_size`, `auto_initialize`, `auto_mask`, `linear_pixel_size` and
+    `nonlinear_pixel_size` are passed to `i2reg elastix register` only when set (0 means not set for the sizes), so the
+    default command also runs with older versions of i2reg.
+    """
     if cli_command_func is None:
         cli_command_func = get_i2reg_path
 
@@ -53,9 +72,18 @@ def make_registration_task(
         project_dir=project.project_dir,
         write_transformed=write_transformed,
         write_not_registered=write_not_registered,
+        write_attached=write_attached,
         write_merged=write_merged,
+        write_native=write_native,
         as_uint8=as_uint8,
         rename=rename,
+        clip=clip,
+        initialize_with_mask=initialize_with_mask,
+        minimum_pyramid_size=minimum_pyramid_size,
+        auto_initialize=auto_initialize,
+        auto_mask=auto_mask,
+        linear_pixel_size=linear_pixel_size,
+        nonlinear_pixel_size=nonlinear_pixel_size,
     )
 
     commands = []
@@ -83,6 +111,18 @@ def make_registration_task(
         pad_str(project.project_dir),
         "--no_write",
     ]
+    if initialize_with_mask:
+        register_command.append("--initialize_with_mask")
+    if minimum_pyramid_size > 0:
+        register_command.extend(["--minimum_pyramid_size", str(minimum_pyramid_size)])
+    if auto_initialize:
+        register_command.append("--auto_initialize")
+    if auto_mask:
+        register_command.append("--auto_mask")
+    if linear_pixel_size > 0:
+        register_command.extend(["--linear_pixel_size", str(linear_pixel_size)])
+    if nonlinear_pixel_size > 0:
+        register_command.extend(["--nonlinear_pixel_size", str(nonlinear_pixel_size)])
     commands.append(register_command)
 
     # write command
@@ -126,7 +166,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
     _registration_model: ElastixReg | None = None
 
     WINDOW_TITLE = f"image2elastix: WSI Registration app (v{__version__})"
-    PROJECT_SUFFIX = ".wsireg"
+    PROJECT_SUFFIX = ELASTIX_PROJECT_SUFFIX
     RUN_DISABLED: bool = False
     OTHER_PROJECT: str = "Valis"
     IS_VALIS = False
@@ -138,7 +178,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_elastix_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 
@@ -149,7 +189,6 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             from image2image_reg.workflows.elastix import ElastixReg
 
             name = self.name_label.text() or "project"
-            name = ElastixReg.format_project_name(name)
             self._registration_model = ElastixReg(name=name, output_dir=self.CONFIG.output_dir, init=False)
         return self._registration_model
 
@@ -164,7 +203,14 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         remove_merged: bool = False,
         as_uint8: bool = False,
         rename: bool = False,
+        clip: str = "remove",
         cli_command_func: ty.Callable | None = None,
+        initialize_with_mask: bool = False,
+        minimum_pyramid_size: int = 0,
+        auto_initialize: bool = False,
+        auto_mask: bool = False,
+        linear_pixel_size: float = 0.0,
+        nonlinear_pixel_size: float = 0.0,
         **_kwargs: ty.Any,
     ) -> Task:
         """Make registration task."""
@@ -178,8 +224,100 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             remove_merged=remove_merged,
             as_uint8=as_uint8,
             rename=rename,
+            clip=clip,
             cli_command_func=cli_command_func,
+            initialize_with_mask=initialize_with_mask,
+            minimum_pyramid_size=minimum_pyramid_size,
+            auto_initialize=auto_initialize,
+            auto_mask=auto_mask,
+            linear_pixel_size=linear_pixel_size,
+            nonlinear_pixel_size=nonlinear_pixel_size,
         )
+
+    def get_registration_options(self) -> dict[str, ty.Any]:
+        """Return the elastix registration options selected in the UI."""
+        return {
+            "initialize_with_mask": self.initialize_with_mask_check.isChecked(),
+            "minimum_pyramid_size": self.minimum_pyramid_spin.value(),
+            "auto_initialize": self.auto_initialize_check.isChecked(),
+            "auto_mask": self.auto_mask_check.isChecked(),
+            "linear_pixel_size": self.linear_pixel_size_spin.value(),
+            "nonlinear_pixel_size": self.nonlinear_pixel_size_spin.value(),
+        }
+
+    def on_update_registration_config(self, _: ty.Any = None) -> None:
+        """Store the registration options in the config."""
+        self.CONFIG.initialize_with_mask = self.initialize_with_mask_check.isChecked()
+        self.CONFIG.minimum_pyramid_size = self.minimum_pyramid_spin.value()
+        self.CONFIG.auto_initialize = self.auto_initialize_check.isChecked()
+        self.CONFIG.auto_mask = self.auto_mask_check.isChecked()
+        self.CONFIG.linear_pixel_size = self.linear_pixel_size_spin.value()
+        self.CONFIG.nonlinear_pixel_size = self.nonlinear_pixel_size_spin.value()
+
+    def _make_registration_option_widgets(self, side_widget: QWidget) -> QWidget:
+        """Make the collapsible section with opt-in elastix registration options."""
+        self.initialize_with_mask_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.INITIALIZE_WITH_MASK_TOOLTIP,
+            value=self.CONFIG.initialize_with_mask,
+            func=self.on_update_registration_config,
+        )
+        self.minimum_pyramid_spin = hp.make_int_spin_box(
+            self,
+            minimum=0,
+            maximum=1024,
+            step_size=8,
+            value=self.CONFIG.minimum_pyramid_size,
+            suffix=" px",
+            special_value="Default",
+            tooltip=C.MINIMUM_PYRAMID_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        self.auto_initialize_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.AUTO_INITIALIZE_TOOLTIP,
+            value=self.CONFIG.auto_initialize,
+            func=self.on_update_registration_config,
+        )
+        self.auto_mask_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.AUTO_MASK_TOOLTIP,
+            value=self.CONFIG.auto_mask,
+            func=self.on_update_registration_config,
+        )
+        self.linear_pixel_size_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.5,
+            value=self.CONFIG.linear_pixel_size,
+            suffix=" um",
+            special_value="Off",
+            tooltip=C.LINEAR_PIXEL_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        self.nonlinear_pixel_size_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.5,
+            value=self.CONFIG.nonlinear_pixel_size,
+            suffix=" um",
+            special_value="Off",
+            tooltip=C.NONLINEAR_PIXEL_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        settings = hp.make_advanced_collapsible(side_widget, "Registration options", allow_checkbox=False)
+        settings.addRow(hp.make_label(self, "Initialize with mask"), self.initialize_with_mask_check)
+        settings.addRow(hp.make_label(self, "Minimum pyramid size"), self.minimum_pyramid_spin)
+        settings.addRow(hp.make_label(self, "Automatic start"), self.auto_initialize_check)
+        settings.addRow(hp.make_label(self, "Automatic tissue mask"), self.auto_mask_check)
+        settings.addRow(hp.make_label(self, "Linear pixel size"), self.linear_pixel_size_spin)
+        settings.addRow(hp.make_label(self, "Non-linear pixel size"), self.nonlinear_pixel_size_spin)
+        return settings
 
     def setup_events(self, state: bool = True) -> None:
         """Setup events."""
@@ -200,16 +338,23 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         connect(self.modality_list.evt_delete, self.on_remove_modality, state=state)
         connect(self.modality_list.evt_hide_others, self.on_hide_modalities, state=state)
         connect(self.modality_list.evt_preview_preprocessing, self.on_preview, state=state)
-        connect(self.modality_list.evt_set_preprocessing, self.on_update_preprocessing_of_modality, state=state)
-        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview_transform, state=state)
+        connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_preprocessing_close, self.on_preview_close, state=state)
         connect(self.registration_map.evt_message, self.show_status_message)
         connect(self.registration_map.evt_valid, self.on_validate_registrations)
 
         connect(QUEUE.evt_errored, self.on_registration_finished, state=state)
         connect(QUEUE.evt_finished, self.on_registration_finished, state=state)
-        connect(QUEUE.evt_started, lambda _: self.spinner.show(), state=state)
+        connect(QUEUE.evt_started, self._on_queue_started, state=state)
         connect(QUEUE.evt_empty, self.spinner.hide, state=state)
+
+    def _on_queue_started(self, _task: ty.Any = None) -> None:
+        """Show the spinner when a queued task starts.
+
+        A bound method (rather than a lambda) lets Qt drop the connection to the global queue when the window is
+        destroyed, so later tasks never touch a deleted spinner.
+        """
+        self.spinner.show()
 
     def on_update_modality_name(self, old_name: str, modality: Modality) -> None:
         """Update modality."""
@@ -220,149 +365,19 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         self.registration_map.populate_images()
         logger.trace(f"Updated modality name: {old_name} -> {modality.name}")
 
-    def on_preview(self, modality: Modality, preprocessing: Preprocessing | None = None) -> None:
-        """Preview image."""
+    @staticmethod
+    def _read_and_preprocess(
+        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview
 
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview in {timer()} at {pyramid} pyramid level ({image.shape})"
-            )
-
-    def on_preview_transform(self, modality: Modality, preprocessing: Preprocessing) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-                image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
-                scale = (resolution, resolution)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    mmetadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview transform in {timer()} with {pyramid} pyramid level"
-            )
-
-    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview
-
-        preprocessing_hash = self._get_preprocessing_hash(modality)
-        pyramid = PYRAMID_TO_LEVEL[self.pyramid_level.currentText()]
-        preview = self.use_preview_check.isChecked()
-        layer = self.view.get_layer(modality.name)
-
-        # ensure that the controls are shown
-        if widget := self.modality_list.get_widget_for_modality(modality):
-            widget.visible_btn.set_state(state, trigger=False)
-
-        # no need to re-process if the layer is already there
-        if layer and layer.metadata.get("preview_hash") == preprocessing_hash and not overwrite:
-            layer.visible = state
-            logger.trace(f"Already processed image {modality.name} with {pyramid} pyramid level ({preprocessing_hash})")
-            return
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                _channel_axis, _ = reader.get_channel_axis_and_n_channels()
-                reader.resolution = modality.pixel_size
-                if pyramid == -1:
-                    image, scale = reader.get_thumbnail()
-                else:
-                    scale = reader.scale_for_pyramid(pyramid)
-                    image = reader.pyramid[pyramid]
-
-                if preview:
-                    image, resolution = preprocess_preview(
-                        image, reader.is_rgb, scale[0], modality.preprocessing, resize=False
-                    )
-                    scale = (resolution, resolution)
-                else:
-                    image = reader.get_channel(0, pyramid)
-
-                widget = self.modality_list.get_widget_for_modality(modality)
-                kws, overwrite = (
-                    ({"rgb": True}, True)
-                    if (reader.is_rgb and not preview)
-                    else (
-                        {"colormap": "gray" if widget is None else widget.colormap},
-                        overwrite if not reader.is_rgb else True,
-                    )
-                )
-                if overwrite and layer:
-                    self.view.remove_layer(modality.name)
-                if not state:
-                    if layer:
-                        layer.visible = state
-                else:
-                    self.view.add_image(
-                        image,
-                        name=modality.name,
-                        scale=scale,
-                        units=MICROMETER_UNITS,
-                        blending="additive",
-                        metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                        visible=state,
-                        **kws,
-                    )
-                logger.trace(f"Processed image {modality.name} in {timer()} with {pyramid} pyramid level")
+        if pyramid == -1:
+            image, scale = reader.get_thumbnail()
+        else:
+            image, scale = reader.pyramid[pyramid], reader.scale_for_pyramid(pyramid)
+        image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
+        return image, (resolution, resolution)
 
     def on_populate_list(self) -> None:
         """Populate list."""
@@ -374,15 +389,26 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                     preprocessing = guess_preprocessing(reader)
                     preprocessing.channel_names = reader.channel_names
                     preprocessing.channel_indices = list(range(len(reader.channel_names)))
-                    self.registration_model.add_modality(
-                        name=reader.clean_name,
-                        path=reader.path,
-                        pixel_size=reader.resolution,
-                        channel_names=reader.channel_names,
-                        preprocessing=preprocessing,
-                        reader_kws=reader.reader_kws,
-                        on_error="ignore",
-                    )
+                    # images from different directories can share the same name, so make it unique
+                    name, index = reader.clean_name, 1
+                    while name in self.registration_model.modalities:
+                        name = f"{reader.clean_name}-{index}"
+                        index += 1
+                    try:
+                        self.registration_model.add_modality(
+                            name=name,
+                            path=reader.path,
+                            pixel_size=reader.resolution,
+                            channel_names=reader.channel_names,
+                            preprocessing=preprocessing,
+                            reader_kws=reader.reader_kws,
+                            on_error="ignore",
+                        )
+                    except ValueError as exc:
+                        logger.warning(f"Could not add '{reader.path}' to the project: {exc}")
+                        hp.toast(
+                            self, "Error", f"Could not add <b>{name}</b>: {exc}", icon="error", position="top_left"
+                        )
         # Populate table
         self.modality_list.populate()
         self.registration_map.populate()
@@ -396,6 +422,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                 if reader and self.registration_model.has_modality(path=reader.path):
                     modality = self.registration_model.remove_modality(path=reader.path)
                     if modality:
+                        self._cancel_image_job(modality)
                         self.view.remove_layer(modality.name)
                         self.view.remove_layer(f"{modality.name} (preview)")
         # Populate table
@@ -417,6 +444,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self._mask_dlg:
             self.view.remove_layer(self._mask_dlg.MASK_NAME)
             self._mask_dlg = None
+            self.on_hide_not_previewed_modalities()
             logger.trace("Removed mask dialog.")
 
     def on_open_crop_dialog(self) -> None:
@@ -434,7 +462,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self._crop_dlg:
             self.view.remove_layer(self._crop_dlg.MASK_NAME)
             self._crop_dlg = None
-            logger.trace("Removed mask dialog.")
+            self.on_hide_not_previewed_modalities()
+            logger.trace("Removed crop dialog.")
 
     def on_open_merge_dialog(self) -> None:
         """Open merge dialog."""
@@ -529,10 +558,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                     ElastixReg.update_paths(project_path, project_path.parent)
                     project = ElastixReg.from_path(project_path, quick=True)
                 if project:
+                    # close open images while the old model is still active, so they are not removed from (or
+                    # mixed into) the newly loaded project
+                    if not self._close_images_before_loading_project():
+                        return
                     self._registration_model = project
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
-                    self._image_widget.on_close_dataset()
                     modalities = project.get_image_modalities(with_attachment=False)
                     paths = [project.get_modality(modality).path for modality in modalities]
                     if paths:
@@ -566,6 +598,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         if self.registration_model and (
             force or hp.confirm(self, "Are you sure you want to close the project?", "Close project?")
         ):
+            self._cancel_all_image_jobs()
             self.name_label.setText("")
             self._image_widget.on_close_dataset(force=True)
             self._registration_model = None
@@ -597,15 +630,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             allow_channels=False,
             allow_save=False,
             available_formats=ALLOWED_ELASTIX_FORMATS,
-            project_extension=[".i2wsireg.json", ".i2wsireg.toml", ".config.json", ".wsireg", ".i2reg"],
+            project_extension=[".i2wsireg.json", ".i2wsireg.toml", ".config.json", *ELASTIX_PROJECT_SUFFIXES, ".i2reg"],
             allow_geojson=True,
             allow_import_project=True,
             confirm_czi=True,
         )
 
         side_widget = QWidget()
-        side_widget.setMinimumWidth(420)
-        side_widget.setMaximumWidth(500)
         side_widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
 
         self.modality_list = QtModalityList(self)
@@ -661,6 +692,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         )
         self.registration_settings.addRow(self.registration_map)
         side_layout.addRow(self.registration_settings)
+        # Registration options
+        side_layout.addRow(self._make_registration_option_widgets(side_widget))
         # Advanced options
         self.hidden_settings = self._make_hidden_widgets(side_widget)
         side_layout.addRow(self.hidden_settings)
@@ -673,10 +706,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             hp.make_h_layout(self.save_btn, self.viewer_btn, self.close_btn, self.run_btn, stretch_id=(3,), spacing=2)
         )
 
-        layout = hp.make_h_layout(parent=self, spacing=0, margin=0)
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 420])
+        hp.make_h_layout(splitter, parent=self, margin=0)
 
     def on_validate_registrations(self, is_valid: bool, errors: list[str]) -> None:
         """Update registration paths."""
@@ -717,7 +753,7 @@ class ImageElastixWindow(ImageWsiWindow):
     APP_NAME = "elastix"
 
     WINDOW_TITLE = f"image2elastix: WSI Registration app (v{__version__})"
-    PROJECT_SUFFIX = ".wsireg"
+    PROJECT_SUFFIX = ELASTIX_PROJECT_SUFFIX
     RUN_DISABLED: bool = False
     OTHER_PROJECT: str = "Valis"
     IS_VALIS = False
@@ -730,7 +766,7 @@ class ImageElastixWindow(ImageWsiWindow):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_elastix_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 

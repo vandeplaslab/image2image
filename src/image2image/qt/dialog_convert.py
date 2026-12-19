@@ -24,6 +24,7 @@ from image2image.config import STATE, get_convert_config
 from image2image.enums import ALLOWED_IMAGE_FORMATS_MICROSCOPY_ONLY
 from image2image.qt._dialog_mixins import NoViewerMixin
 from image2image.qt._dialogs._select import LoadWidget
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import log_exception_or_error
 
 if ty.TYPE_CHECKING:
@@ -486,7 +487,7 @@ class ImageConvertWindow(NoViewerMixin):
             func=self._image_widget.on_select_dataset,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # set actions
         self.menubar = QMenuBar(self)

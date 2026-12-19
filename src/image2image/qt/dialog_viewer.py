@@ -11,7 +11,8 @@ from image2image_io.config import CONFIG as READER_CONFIG
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QDialog, QWidget
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QDialog, QSplitter, QWidget
 
 from image2image import __version__
 from image2image.config import get_viewer_config
@@ -341,12 +342,10 @@ class ImageViewerWindow(SingleViewerMixin):
     def _setup_ui(self) -> None:
         """Create panel."""
         self.view = self._make_image_view(
-            self, add_toolbars=False, allow_extraction=False, disable_controls=True, disable_new_layers=True
+            self, add_toolbars=True, allow_extraction=False, disable_controls=True, disable_new_layers=True
         )
         self.view.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
         side_widget = QWidget()
-        side_widget.setMinimumWidth(400)
-        side_widget.setMaximumWidth(400)
 
         self._image_widget = LoadWidget(
             self,
@@ -384,13 +383,16 @@ class ImageViewerWindow(SingleViewerMixin):
         side_layout.addRow(self.view.widget.layers)
         side_layout.addRow(self.view.widget.viewerButtons)
 
-        widget = QWidget()
-        self.setCentralWidget(widget)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
 
-        layout = hp.make_h_layout(parent=widget, margin=3, spacing=2)
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
+        widget = QWidget()
+        hp.make_h_layout(splitter, parent=widget, margin=3)
+        self.setCentralWidget(widget)
 
         # extra settings
         self._make_menu()

@@ -9,7 +9,7 @@ from image2image_reg.workflows import ElastixReg, ValisReg
 from qtextra import helpers as hp
 from qtextra.widgets.qt_label_image import ImageViewer
 from qtpy.QtCore import Qt, Signal
-from qtpy.QtGui import QWheelEvent
+from qtpy.QtGui import QImage, QPixmap, QWheelEvent
 from qtpy.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from image2image.qt._runner._constants import ReviewState, RunnerProject
@@ -42,6 +42,7 @@ class QtRunnerProjectCard(QFrame):
     evt_images = Signal(object)
     evt_network = Signal(object)
     evt_viewer = Signal(object)
+    evt_validate = Signal(object)
     evt_review = Signal(object, object)
     evt_edit = Signal(object)
     evt_remove = Signal(object)
@@ -53,6 +54,7 @@ class QtRunnerProjectCard(QFrame):
         self.review_state = read_review_state(project.project_dir)
         self.overlap_paths: list[Path] = []
         self.overlap_index = 0
+        self._displayed_overlap: tuple[Path, int, int] | None = None
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setFrameShadow(QFrame.Shadow.Raised)
         self.setProperty("card", True)
@@ -83,7 +85,7 @@ class QtRunnerProjectCard(QFrame):
         )
         self.network_btn = hp.make_qta_btn(
             self,
-            "network",
+            "graph",
             tooltip="Show the Elastix registration network."
             if project.kind == "elastix"
             else "Registration network preview is currently available for Elastix projects.",
@@ -100,6 +102,14 @@ class QtRunnerProjectCard(QFrame):
             size_preset="normal",
         )
 
+        self.validate_btn = hp.make_qta_btn(
+            self,
+            "measure",
+            tooltip="Validate...",
+            func=lambda: self.evt_validate.emit(self.project.project_dir),
+            size_preset="normal",
+        )
+
         self.review_toggle = hp.make_toggle(
             self,
             "Good",
@@ -110,10 +120,9 @@ class QtRunnerProjectCard(QFrame):
         edit_app_name = "Elastix" if project.kind == "elastix" else "Valis"
         self.edit_btn = hp.make_qta_btn(
             self,
-            "edit",
-            tooltip=f"Open this bad project in the {edit_app_name} app for edits.",
+            edit_app_name.lower(),
+            tooltip=f"Open this project in the {edit_app_name} app for edits.",
             func=lambda: self.evt_edit.emit(self.project.project_dir),
-            disabled=self.review_state != "bad",
             size_preset="normal",
         )
         self.remove_btn = hp.make_qta_btn(
@@ -158,6 +167,7 @@ class QtRunnerProjectCard(QFrame):
             size_preset="normal",
         )
         self.overlap_viewer = QtRunnerOverlapViewer(parent=self)
+        self.overlap_viewer.setAcceptDrops(False)  # Let project drops reach the runner window.
         self.overlap_viewer.setMinimumSize(440, 300)
         self.overlap_viewer.setMaximumHeight(340)
         self.overlap_viewer.setToolTip("Use the mouse wheel to zoom, drag to pan, or double-click to reset zoom.")
@@ -199,6 +209,7 @@ class QtRunnerProjectCard(QFrame):
                 self.images_btn,
                 self.network_btn,
                 self.viewer_btn,
+                self.validate_btn,
                 self.edit_btn,
                 self.remove_btn,
                 spacing=2,
@@ -267,7 +278,13 @@ class QtRunnerProjectCard(QFrame):
         is_queued = self.status in QUEUED_STATUSES
         hp.disable_widgets(self.queue_btn, disabled=is_running or is_queued)
         hp.disable_widgets(self.viewer_btn, disabled=not has_registration_images(self.project.project_dir))
-        hp.disable_widgets(self.edit_btn, disabled=self.review_state != "bad")
+        self.validate_btn.setEnabled(
+            self.project.kind == "elastix"
+            and not is_running
+            and not is_queued
+            and (self.project.project_dir / "registered-project.config.json").is_file()
+        )
+        # hp.disable_widgets(self.edit_btn, disabled=self.review_state != "bad")
         hp.disable_widgets(self.remove_btn, disabled=is_running)
         self.review_toggle.value = self._review_text()
 
@@ -331,12 +348,26 @@ class QtRunnerProjectCard(QFrame):
             disabled=not has_preview or self.overlap_index == len(self.overlap_paths) - 1,
         )
         if path is None:
+            self._displayed_overlap = None
             self.overlap_index_label.setText("No previews")
             self._update_overlap_zoom_controls()
             return
 
         self.overlap_index_label.setText(f"{self.overlap_index + 1}/{len(self.overlap_paths)}: {path.name}")
-        self.overlap_viewer.set_image(str(path))
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return
+        source = (path, stat.st_mtime_ns, stat.st_size)
+        if source != self._displayed_overlap:
+            image = QImage(str(path))
+            if image.isNull():
+                return
+            viewer = self.overlap_viewer
+            viewer.pixmap_item.setPixmap(QPixmap.fromImage(image))
+            if self._displayed_overlap is None or self._displayed_overlap[0] != path or viewer.zoom_level == 0:
+                viewer.reset_zoom()
+            self._displayed_overlap = source
         self._update_overlap_zoom_controls()
 
     def _update_overlap_zoom_controls(self) -> None:
