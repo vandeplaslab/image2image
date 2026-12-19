@@ -34,3 +34,42 @@ def test_parallel_tasks_persist(qtbot, monkeypatch) -> None:
     assert config.n_parallel == new_value
     assert QUEUE.n_parallel == new_value
     assert saved == [new_value]
+
+
+def test_registration_quality_is_shown(qtbot, tmp_path, monkeypatch) -> None:
+    """The measured quality of the registrations of a finished task is shown in a toast."""
+    from types import SimpleNamespace
+
+    import qtextra.helpers as hp
+    from image2image_reg.workflows.elastix import ElastixReg
+    from koyo.json import write_json_data
+
+    quality = {
+        "status": "warn",
+        "reasons": ["tissue overlap 0.70 below 0.8"],
+        "tissue_iou_start": 0.2,
+        "tissue_iou": 0.7,
+        "nmi_start": 1.1,
+        "nmi": 1.2,
+        "scale": 1.0,
+        "anisotropy": 1.0,
+        "folded_fraction": 0.0,
+        "jacobian_std": 0.0,
+    }
+    edge = {"modalities": {"source": "a", "target": "b"}, "registered": True, "quality": quality}
+    write_json_data(tmp_path / ElastixReg.REGISTERED_CONFIG_NAME, {"registration_graph_edges": [edge]})
+    window = ImageElastixWindow(None)
+    qtbot.addWidget(window)
+    toasts = []
+    monkeypatch.setattr(hp, "toast", lambda *args, **kwargs: toasts.append((args, kwargs)))
+
+    window.plugin.show_registration_quality(SimpleNamespace(metadata={"project_dir": tmp_path}))
+    assert len(toasts) == 1
+    (_, _, message), kwargs = toasts[0]
+    assert "a » b" in message
+    assert "tissue overlap 0.70 below 0.8" in message
+    assert kwargs["icon"] == "warning"
+
+    # a project that was not registered shows nothing
+    window.plugin.show_registration_quality(SimpleNamespace(metadata={"project_dir": tmp_path / "other"}))
+    assert len(toasts) == 1

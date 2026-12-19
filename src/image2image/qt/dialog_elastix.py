@@ -356,6 +356,30 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         """
         self.spinner.show()
 
+    def on_registration_finished(self, task: Task, _: ty.Any = None) -> None:
+        """Report the quality of the registrations, then open the viewer when requested."""
+        self.show_registration_quality(task)
+        super().on_registration_finished(task, _)
+
+    def show_registration_quality(self, task: Task) -> None:
+        """Show the measured quality of each registration of the task's project (pass, warn or fail)."""
+        from image2image_reg.elastix.quality import format_quality
+        from image2image_reg.workflows.elastix import ElastixReg
+
+        project_dir = (task.metadata or {}).get("project_dir")
+        if not project_dir:
+            return
+        results = [result for result in ElastixReg.read_quality(project_dir) if result[2]]
+        if not results:
+            return
+        lines = []
+        for source, target, quality in results:
+            logger.info(f"Quality of the registration of {source} to {target}: {format_quality(quality)}")
+            lines.append(f"<b>{source} » {target}</b>: {format_quality(quality)}")
+        statuses = {quality["status"] for _, _, quality in results}
+        icon = "error" if "fail" in statuses else "warning" if "warn" in statuses else "success"
+        hp.toast(self, "Registration quality", "<br>".join(lines), icon=icon, position="top_left", duration=15_000)
+
     def on_update_modality_name(self, old_name: str, modality: Modality) -> None:
         """Update modality."""
         self.registration_model.rename_modality(old_name, modality.name)
@@ -365,17 +389,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         self.registration_map.populate_images()
         logger.trace(f"Updated modality name: {old_name} -> {modality.name}")
 
-    @staticmethod
     def _read_and_preprocess(
-        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+        self, reader: BaseReader, pyramid: int, preprocessing: Preprocessing
     ) -> tuple[np.ndarray, tuple[float, float]]:
         """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview
 
-        if pyramid == -1:
-            image, scale = reader.get_thumbnail()
-        else:
-            image, scale = reader.pyramid[pyramid], reader.scale_for_pyramid(pyramid)
+        image, scale = self._read_image(reader, pyramid, thumbnail=pyramid == -1)
         image, resolution = preprocess_preview(image, reader.is_rgb, scale[0], preprocessing, resize=False)
         return image, (resolution, resolution)
 

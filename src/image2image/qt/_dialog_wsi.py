@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import threading
 import typing as ty
+from collections import OrderedDict
 from functools import partial
 from pathlib import Path
 
@@ -48,6 +50,11 @@ if ty.TYPE_CHECKING:
 
 class ImageProcessingError(Exception):
     """Error raised while reading or preprocessing an image in the background."""
+
+
+# Images read for the preview are kept in memory up to this size, so that changing the preprocessing options doesn't
+# read them from disk again. The least recently used images are dropped first.
+IMAGE_CACHE_MAX_BYTES = 1024**3
 
 
 class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin):
@@ -99,6 +106,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         # the most recent job of each modality (by identity, so that renaming doesn't matter) and every running job
         self._image_jobs: dict[int, GeneratorWorker] = {}
         self._running_image_jobs: set[GeneratorWorker] = set()
+        # images read from disk (see `_read_image`), used from the worker thread too
+        self._image_cache: OrderedDict[tuple, tuple[np.ndarray, tuple[float, float]]] = OrderedDict()
+        self._image_cache_lock = threading.Lock()
         self.temporary_layers = {}
         self._setup_ui()
         self.queue_popup = QueuePopup(self)
@@ -157,15 +167,40 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         self._image_widget.on_close_dataset(force=True)
         return True
 
-    @staticmethod
     def _read_and_preprocess(
-        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+        self, reader: BaseReader, pyramid: int, preprocessing: Preprocessing
     ) -> tuple[np.ndarray, tuple[float, float]]:
         """Read and preprocess an image, returning the image and its scale.
 
         This is called from a worker thread, so it must not touch any widgets.
         """
         raise NotImplementedError("Must implement method")
+
+    def _read_image(
+        self, reader: BaseReader, pyramid: int, thumbnail: bool = False
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read a pyramid level (or the thumbnail) into memory, reusing the image if it was read before.
+
+        The returned image is shared with later calls, so it is read-only. This is safe to call from a worker thread.
+        """
+        # the scale depends on the pixel size, which can be changed by the user
+        key = (reader.key, pyramid, thumbnail, reader.resolution)
+        with self._image_cache_lock:
+            if key in self._image_cache:
+                self._image_cache.move_to_end(key)
+                return self._image_cache[key]
+        if thumbnail:
+            image, scale = reader.get_thumbnail()
+        else:
+            image, scale = reader.pyramid[pyramid], reader.scale_for_pyramid(pyramid)
+        image = np.array(image)
+        image.flags.writeable = False
+        if image.nbytes <= IMAGE_CACHE_MAX_BYTES:
+            with self._image_cache_lock:
+                self._image_cache[key] = (image, scale)
+                while sum(cached.nbytes for cached, _ in self._image_cache.values()) > IMAGE_CACHE_MAX_BYTES:
+                    self._image_cache.popitem(last=False)
+        return image, scale
 
     def _get_pyramid(self) -> int:
         """Pyramid level at which images are shown."""
@@ -216,10 +251,14 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             worker.quit()
 
     def _cancel_all_image_jobs(self) -> None:
-        """Cancel the pending jobs of all modalities, e.g. before the project or the window is closed."""
+        """Cancel the pending jobs of all modalities and drop the images read for them, e.g. before the project or
+        the window is closed.
+        """
         for worker in self._image_jobs.values():
             worker.quit()
         self._image_jobs.clear()
+        with self._image_cache_lock:
+            self._image_cache.clear()
 
     def _is_current_image_job(self, worker: GeneratorWorker, modality: Modality) -> bool:
         """Check that a job was not superseded or cancelled and that its modality is still part of the project."""

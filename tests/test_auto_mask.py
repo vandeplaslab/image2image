@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 import typing as ty
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -24,6 +26,13 @@ SIMPLIFY_UM = 5.0
 def _make_dialog(reader: ArrayImageReader, modality: Modality) -> ty.Any:
     """Create a minimal stand-in for `MaskDialog` that uses real napari layers without a Qt canvas."""
     viewer = Viewer()
+    parent = SimpleNamespace(
+        data_model=SimpleNamespace(get_wrapper=lambda: SimpleNamespace(get_reader_for_path=lambda _path: reader)),
+        _image_cache=OrderedDict(),
+        _image_cache_lock=threading.Lock(),
+    )
+    parent._read_image = partial(ImageElastixPlugin._read_image, parent)
+    parent._read_and_preprocess = partial(ImageElastixPlugin._read_and_preprocess, parent)
 
     class MaskDialogHarness:
         MASK_NAME = MaskDialog.MASK_NAME
@@ -39,10 +48,7 @@ def _make_dialog(reader: ArrayImageReader, modality: Modality) -> ty.Any:
             widget=SimpleNamespace(canvas=SimpleNamespace(layer_to_visual=defaultdict(SimpleNamespace))),
             select_one_layer=lambda layer: setattr(viewer.layers.selection, "active", layer),
         )
-        _parent = SimpleNamespace(
-            data_model=SimpleNamespace(get_wrapper=lambda: SimpleNamespace(get_reader_for_path=lambda _path: reader)),
-            _read_and_preprocess=ImageElastixPlugin._read_and_preprocess,
-        )
+        _parent = parent
         current_modality = modality
         auto_expand = SimpleNamespace(value=lambda: EXPAND_UM)
         auto_min_size = SimpleNamespace(value=lambda: 100.0)

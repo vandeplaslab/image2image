@@ -626,15 +626,14 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         """Pyramid level at which images are shown (Valis always uses the smallest one)."""
         return -1
 
-    @staticmethod
     def _read_and_preprocess(
-        reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+        self, reader: BaseReader, pyramid: int, preprocessing: Preprocessing
     ) -> tuple[np.ndarray, tuple[float, float]]:
         """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview_valis
 
-        scale = reader.scale_for_pyramid(pyramid)
-        result = preprocess_preview_valis(reader.pyramid[pyramid], reader.is_rgb, scale[0], preprocessing)
+        image, scale = self._read_image(reader, pyramid)
+        result = preprocess_preview_valis(image, reader.is_rgb, scale[0], preprocessing)
         # some Valis preprocessors only return the image, others also return the (downsampled) resolution
         if isinstance(result, tuple):
             image, resolution = result
