@@ -362,7 +362,34 @@ class ElastixConfig(SingleAppConfig):
         0,
         ge=0,
         title="Minimum pyramid size",
-        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 is off).",
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 uses the i2reg"
+        " default).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_initialize: bool = Field(
+        False,
+        title="Automatic start",
+        description="Start each registration from an automatically found rotation, mirroring and shift.",
+        json_schema_extra={"in_app": True},
+    )
+    auto_mask: bool = Field(
+        False,
+        title="Automatic tissue mask",
+        description="Restrict each registration to the tissue of its target image, when that has no mask.",
+        json_schema_extra={"in_app": True},
+    )
+    linear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Linear pixel size",
+        description="Pixel size (um) at which rigid, similarity and affine models finish (0 is off).",
+        json_schema_extra={"in_app": True},
+    )
+    nonlinear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Non-linear pixel size",
+        description="Pixel size (um) at which non-linear models finish (0 is off).",
         json_schema_extra={"in_app": True},
     )
 
@@ -661,8 +688,37 @@ class RunnerConfig(SingleAppConfig):
         0,
         ge=0,
         title="Minimum pyramid size",
-        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 is off, Elastix"
+        description="Drop coarse pyramid levels whose smallest side would be below this many pixels (0 uses the i2reg"
+        " default, Elastix projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_initialize: bool = Field(
+        False,
+        title="Automatic start",
+        description="Start each registration from an automatically found rotation, mirroring and shift (Elastix"
         " projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    auto_mask: bool = Field(
+        False,
+        title="Automatic tissue mask",
+        description="Restrict each registration to the tissue of its target image, when that has no mask (Elastix"
+        " projects only).",
+        json_schema_extra={"in_app": True},
+    )
+    linear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Linear pixel size",
+        description="Pixel size (um) at which rigid, similarity and affine models finish (0 is off, Elastix projects"
+        " only).",
+        json_schema_extra={"in_app": True},
+    )
+    nonlinear_pixel_size: float = Field(
+        0.0,
+        ge=0,
+        title="Non-linear pixel size",
+        description="Pixel size (um) at which non-linear models finish (0 is off, Elastix projects only).",
         json_schema_extra={"in_app": True},
     )
 

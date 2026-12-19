@@ -29,11 +29,14 @@ ALLOWED_PROJECT_WSIPREP_FORMATS = (
     "JSON project (*.i2wsiprep.json);; "
     "TOML project (*.i2wsiprep.toml);;"
 )
+ELASTIX_PROJECT_SUFFIX = ".elastix"
+ELASTIX_PROJECT_SUFFIXES = (ELASTIX_PROJECT_SUFFIX, ".wsireg")
+ELASTIX_PROJECT_GLOBS = " ".join(f"*{suffix}" for suffix in ELASTIX_PROJECT_SUFFIXES)
 ALLOWED_PROJECT_ELASTIX_FORMATS = (
-    "Any projects (*.json *.toml *.i2wsireg.json *.i2wsireg.toml *.wsireg *.i2reg *.config.json);; "
+    f"Any projects (*.json *.toml *.i2wsireg.json *.i2wsireg.toml {ELASTIX_PROJECT_GLOBS} *.i2reg *.config.json);; "
     "JSON project (*.json *.i2reg.json);; "
     "TOML project (*.toml *.i2reg.toml);;"
-    "I2Reg project (*.wsireg *.i2reg *.config.json);;"
+    f"I2Reg project ({ELASTIX_PROJECT_GLOBS} *.i2reg *.config.json);;"
 )
 
 ALLOWED_PROJECT_VALIS_FORMATS = (

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from image2image_reg.workflows import ElastixReg
 from pytestqt.qtbot import QtBot
 from qtextra.queue import cli_queue, popup, queue_widget
 from qtextra.queue.task import Task
@@ -20,6 +21,7 @@ from image2image.qt._runner._card import QtRunnerProjectCard
 from image2image.qt._runner.utilities import (
     discover_overlap_images,
     has_registration_images,
+    load_registration_project,
     project_matches_filters,
     read_review_state,
     write_review_state,
@@ -28,6 +30,18 @@ from image2image.qt.dialog_runner import (
     ImageRunnerWindow,
     RunnerProject,
 )
+
+
+@pytest.mark.parametrize("suffix", [".elastix", ".wsireg"])
+def test_load_elastix_project(tmp_path: Path, suffix: str) -> None:
+    """Load both folder formats through the registration runner."""
+    project = ElastixReg(project_dir=tmp_path / f"demo{suffix}")
+    config_path = project.save()
+
+    for path in (project.project_dir, config_path):
+        loaded = load_registration_project(path)
+        assert loaded.kind == "elastix"
+        assert loaded.project_dir == project.project_dir
 
 
 def test_has_registration_images(tmp_path) -> None:
@@ -312,6 +326,8 @@ def test_registration_options_reach_elastix_tasks_only(
     # restore the user config after the test
     monkeypatch.setattr(window.CONFIG, "initialize_with_mask", window.CONFIG.initialize_with_mask)
     monkeypatch.setattr(window.CONFIG, "minimum_pyramid_size", window.CONFIG.minimum_pyramid_size)
+    for name in ("auto_initialize", "auto_mask", "linear_pixel_size", "nonlinear_pixel_size"):
+        monkeypatch.setattr(window.CONFIG, name, getattr(window.CONFIG, name))
 
     calls: dict[str, dict[str, ty.Any]] = {}
     monkeypatch.setattr(dialog_elastix, "make_registration_task", lambda **kws: calls.setdefault("elastix", kws))
@@ -321,6 +337,14 @@ def test_registration_options_reach_elastix_tasks_only(
     window.minimum_pyramid_spin.setValue(16)
     assert window.CONFIG.initialize_with_mask is True
     assert window.CONFIG.minimum_pyramid_size == 16
+    window.auto_initialize_check.setChecked(True)
+    window.auto_mask_check.setChecked(True)
+    window.linear_pixel_size_spin.setValue(2.0)
+    window.nonlinear_pixel_size_spin.setValue(8.0)
+    assert window.CONFIG.auto_initialize is True
+    assert window.CONFIG.auto_mask is True
+    assert window.CONFIG.linear_pixel_size == 2.0
+    assert window.CONFIG.nonlinear_pixel_size == 8.0
 
     project = _make_runner_project(tmp_path)
     window._make_registration_task(project)
@@ -329,10 +353,19 @@ def test_registration_options_reach_elastix_tasks_only(
     assert calls["elastix"]["minimum_pyramid_size"] == 16
     assert "initialize_with_mask" not in calls["valis"]
     assert "minimum_pyramid_size" not in calls["valis"]
+    assert calls["elastix"]["auto_initialize"] is True
+    assert calls["elastix"]["auto_mask"] is True
+    assert calls["elastix"]["linear_pixel_size"] == 2.0
+    assert calls["elastix"]["nonlinear_pixel_size"] == 8.0
+    for name in ("auto_initialize", "auto_mask", "linear_pixel_size", "nonlinear_pixel_size"):
+        assert name not in calls["valis"]
 
     window.minimum_pyramid_spin.setValue(0)
-    assert window.minimum_pyramid_spin.text() == "Off"
+    window.linear_pixel_size_spin.setValue(0)
+    assert window.minimum_pyramid_spin.text() == "Default"
+    assert window.linear_pixel_size_spin.text() == "Off"
     assert window.CONFIG.minimum_pyramid_size == 0
+    assert window.CONFIG.linear_pixel_size == 0
 
 
 def test_progress_report_shows_project_state_counts(qtbot: QtBot, tmp_path: Path) -> None:

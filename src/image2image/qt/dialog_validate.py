@@ -45,6 +45,7 @@ from superqt.utils import create_worker
 
 import image2image.constants as constants
 from image2image.config import SingleAppConfig
+from image2image.enums import ELASTIX_PROJECT_SUFFIXES
 from image2image.models.validation import (
     GRID_BYTES_PER_PIXEL,
     MAX_GRID_PIXELS,
@@ -254,7 +255,7 @@ class ImageValidationWindow(Window):
         paths = [Path(url.toLocalFile()) for url in urls]
         registrations = [path for path in paths if path.name.endswith((".i2r.json", ".i2r.toml"))]
         studies = [path for path in paths if path.name.endswith(".i2validate.json")]
-        projects = [path for path in paths if path.suffix.lower() == ".wsireg" and path.is_dir()]
+        projects = [path for path in paths if path.suffix.lower() in ELASTIX_PROJECT_SUFFIXES and path.is_dir()]
         if registrations or studies or projects:
             if registrations and len(paths) != 1:
                 self._set_status("Drop only one fiducial registration file at a time.")
@@ -276,7 +277,7 @@ class ImageValidationWindow(Window):
             or sanitize_read_path(path, raise_on_error=False) is None
             for path in paths
         ):
-            self._set_status("Drop supported images, a fiducial registration, .wsireg projects, or a validation study.")
+            self._set_status("Drop supported images, a fiducial registration, Elastix projects, or a validation study.")
             return
         dlg = QtScrollablePickOption(
             self,

@@ -19,7 +19,21 @@ INITIALIZE_WITH_MASK_TOOLTIP = (
 )
 MINIMUM_PYRAMID_SIZE_TOOLTIP = (
     "Drop coarse pyramid levels whose smallest side would be below this many pixels, e.g. 16.<br>"
-    "Very coarse levels of small registration images contain too little detail to register."
+    "Very coarse levels of small registration images contain too little detail to register.<br>"
+    "0 uses the i2reg default."
+)
+AUTO_INITIALIZE_TOOLTIP = (
+    "Search for the rotation, mirroring and shift that overlay each source image on its target and start the"
+    " registration from it.<br>Not used for images with a manual alignment or landmarks."
+)
+AUTO_MASK_TOOLTIP = "Restrict each registration to the tissue of its target image, when that has no mask."
+LINEAR_PIXEL_SIZE_TOOLTIP = (
+    "Pixel size (um) at which rigid, similarity and affine models finish, e.g. 2.<br>The pyramid, step lengths,"
+    " sampler and number of iterations are then set from the image size and pixel size. 0 is off."
+)
+NONLINEAR_PIXEL_SIZE_TOOLTIP = (
+    "Pixel size (um) at which non-linear models finish, e.g. 8.<br>The pyramid, step lengths, sampler and number of"
+    " iterations are then set from the image size and pixel size. 0 is off."
 )
 
 REGISTRATION_PATH_HELP = (

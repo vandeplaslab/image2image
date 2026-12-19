@@ -242,7 +242,6 @@ class RegistrationGroup(BaseModel):
         #     raise ValueError("Cannot register a single image")
 
         # create ElastixReg object
-        path = Path(output_dir) / f"{name}.wsireg"
         obj = ElastixReg(name=name, output_dir=output_dir, cache=True, merge=True)
         for index, key in index_to_image.items():
             image = registration.images[key]
@@ -327,7 +326,7 @@ class RegistrationGroup(BaseModel):
             raise ValueError("Invalid registration")
         # save the registration
         obj.save()
-        return path
+        return obj.project_dir
 
     def to_preview(
         self, registration: "Registration", prefix: str = "c", index_mode: str = "auto", target_mode: str = "sequential"
@@ -737,7 +736,6 @@ class Registration(BaseModel):
             export_mode = "Export with mask + affine initialization"
 
         # create iwsireg object
-        path = Path(output_dir) / f"{name}.wsireg"
         obj = ElastixReg(name=name, output_dir=output_dir, cache=True, merge=True)
 
         for group_index, group in enumerate(self.groups.values()):
@@ -816,7 +814,7 @@ class Registration(BaseModel):
             raise ValueError("Invalid registration")
         # save the registration
         obj.save()
-        return path
+        return obj.project_dir
 
 
 def load_from_file(path: PathLike, validate_paths: bool = True) -> tuple[list[Path], list[Path], dict]:

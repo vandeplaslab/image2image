@@ -94,15 +94,18 @@ def test_drop_images_uses_shared_reference_and_moving_pairs(
     assert all(not view.widget.acceptDrops() for view in (*window.views, window.result_view))
 
 
-@pytest.mark.parametrize("kind", ["registration", "project", "study"])
+@pytest.mark.parametrize("kind", ["registration", ".elastix", ".wsireg", "study"])
 def test_drop_native_inputs(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     window = validation_window
     monkeypatch.setattr(window, "_confirm_calibration", lambda _image: True)
-    if kind == "project":
+    is_project = kind in {".elastix", ".wsireg"}
+    if is_project:
         path = make_elastix_project(tmp_path, multiple=True)
-        assert path.suffix == ".wsireg"
+        assert path.suffix == ".elastix"
+        if kind == ".wsireg":
+            path = path.rename(path.with_suffix(kind))
     else:
         session = make_validation_session(tmp_path)
         path = (
@@ -112,7 +115,7 @@ def test_drop_native_inputs(
         )
     assert _drop_paths(window, [path]).isAccepted()
     assert all(pair.session.fixed and pair.session.moving and pair.session.candidates for pair in window.study.pairs)
-    assert len(window.study.pairs) == (2 if kind == "project" else 1)
+    assert len(window.study.pairs) == (2 if is_project else 1)
     if kind == "study":
         assert window._session_path == path and not window._dirty
         assert len(window.session.landmarks) == 2

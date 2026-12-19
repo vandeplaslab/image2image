@@ -150,31 +150,86 @@ def test_task_passes_registration_options_only_when_set(tmp_path) -> None:
     register_command = default.commands[1]
     assert "--initialize_with_mask" not in register_command
     assert "--minimum_pyramid_size" not in register_command
+    for flag in ("--auto_initialize", "--auto_mask", "--linear_pixel_size", "--nonlinear_pixel_size"):
+        assert flag not in register_command
 
-    task = _make(initialize_with_mask=True, minimum_pyramid_size=16)
+    task = _make(
+        initialize_with_mask=True,
+        minimum_pyramid_size=16,
+        auto_initialize=True,
+        auto_mask=True,
+        linear_pixel_size=2.0,
+        nonlinear_pixel_size=8.0,
+    )
     register_command = task.commands[1]
     assert "--initialize_with_mask" in register_command
     assert register_command[register_command.index("--minimum_pyramid_size") + 1] == "16"
+    assert "--auto_initialize" in register_command
+    assert "--auto_mask" in register_command
+    assert register_command[register_command.index("--linear_pixel_size") + 1] == "2.0"
+    assert register_command[register_command.index("--nonlinear_pixel_size") + 1] == "8.0"
     assert task.task_id != default.task_id
+
+    # each new option changes the task id and only adds its own flag
+    for kwargs, flag in (
+        ({"auto_initialize": True}, "--auto_initialize"),
+        ({"auto_mask": True}, "--auto_mask"),
+        ({"linear_pixel_size": 2.0}, "--linear_pixel_size"),
+        ({"nonlinear_pixel_size": 8.0}, "--nonlinear_pixel_size"),
+    ):
+        single = _make(**kwargs)
+        assert single.task_id != default.task_id
+        assert next(arg for arg in single.commands[1] if arg not in default.commands[1]) == flag
 
 
 def test_registration_option_widgets_follow_config(qtbot) -> None:
     """Registration option widgets start from the config, write changes back and feed the task options."""
     widget = QWidget()
     qtbot.addWidget(widget)
-    widget.CONFIG = SimpleNamespace(initialize_with_mask=True, minimum_pyramid_size=16)
+    widget.CONFIG = SimpleNamespace(
+        initialize_with_mask=True,
+        minimum_pyramid_size=16,
+        auto_initialize=True,
+        auto_mask=True,
+        linear_pixel_size=2.0,
+        nonlinear_pixel_size=8.0,
+    )
     for name in ("_make_registration_option_widgets", "on_update_registration_config", "get_registration_options"):
         setattr(widget, name, MethodType(getattr(ImageElastixPlugin, name), widget))
 
     widget._make_registration_option_widgets(widget)
-    assert widget.get_registration_options() == {"initialize_with_mask": True, "minimum_pyramid_size": 16}
+    assert widget.get_registration_options() == {
+        "initialize_with_mask": True,
+        "minimum_pyramid_size": 16,
+        "auto_initialize": True,
+        "auto_mask": True,
+        "linear_pixel_size": 2.0,
+        "nonlinear_pixel_size": 8.0,
+    }
 
     widget.initialize_with_mask_check.setChecked(False)
     widget.minimum_pyramid_spin.setValue(0)
-    assert widget.minimum_pyramid_spin.text() == "Off"
+    widget.auto_initialize_check.setChecked(False)
+    widget.auto_mask_check.setChecked(False)
+    widget.linear_pixel_size_spin.setValue(0)
+    widget.nonlinear_pixel_size_spin.setValue(0)
+    assert widget.minimum_pyramid_spin.text() == "Default"
+    assert widget.linear_pixel_size_spin.text() == "Off"
+    assert widget.nonlinear_pixel_size_spin.text() == "Off"
     assert widget.CONFIG.initialize_with_mask is False
     assert widget.CONFIG.minimum_pyramid_size == 0
-    assert widget.get_registration_options() == {"initialize_with_mask": False, "minimum_pyramid_size": 0}
+    assert widget.CONFIG.auto_initialize is False
+    assert widget.CONFIG.auto_mask is False
+    assert widget.CONFIG.linear_pixel_size == 0
+    assert widget.CONFIG.nonlinear_pixel_size == 0
+    assert widget.get_registration_options() == {
+        "initialize_with_mask": False,
+        "minimum_pyramid_size": 0,
+        "auto_initialize": False,
+        "auto_mask": False,
+        "linear_pixel_size": 0,
+        "nonlinear_pixel_size": 0,
+    }
 
 
 # Tests below need the full Elastix plugin (and therefore an OpenGL context).
@@ -486,6 +541,21 @@ def test_loading_project_closes_images_before_swapping_model(plugin, monkeypatch
     plugin._on_load_from_project(tmp_path)
     assert seen == [old_model]
     assert plugin.registration_model is project
+
+
+@pytest.mark.parametrize("suffix", [".elastix", ".wsireg"])
+def test_loaded_project_saves_in_place(
+    plugin: ImageElastixPlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    """Saving an opened project keeps using its existing folder."""
+    project = ElastixReg(project_dir=tmp_path / f"demo{suffix}")
+    config_path = project.save()
+    monkeypatch.setattr(hp, "confirm", lambda *_args, **_kwargs: True)
+
+    plugin._on_load_from_project(project.project_dir)
+
+    assert plugin.save_model() == config_path
+    assert set(tmp_path.iterdir()) == {project.project_dir}
 
 
 def test_copy_command_without_valid_project(plugin, monkeypatch) -> None:

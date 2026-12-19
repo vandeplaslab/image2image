@@ -19,7 +19,13 @@ from qtpy.QtWidgets import QSizePolicy, QSplitter, QWidget
 import image2image.constants as C
 from image2image import __version__
 from image2image.config import get_elastix_config
-from image2image.enums import ALLOWED_ELASTIX_FORMATS, ALLOWED_PROJECT_ELASTIX_FORMATS, PYRAMID_TO_LEVEL
+from image2image.enums import (
+    ALLOWED_ELASTIX_FORMATS,
+    ALLOWED_PROJECT_ELASTIX_FORMATS,
+    ELASTIX_PROJECT_SUFFIX,
+    ELASTIX_PROJECT_SUFFIXES,
+    PYRAMID_TO_LEVEL,
+)
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
@@ -48,11 +54,16 @@ def make_registration_task(
     cli_command_func: ty.Callable | None = get_i2reg_path,
     initialize_with_mask: bool = False,
     minimum_pyramid_size: int = 0,
+    auto_initialize: bool = False,
+    auto_mask: bool = False,
+    linear_pixel_size: float = 0.0,
+    nonlinear_pixel_size: float = 0.0,
 ) -> Task:
     """Make registration task.
 
-    `initialize_with_mask` and `minimum_pyramid_size` (0 is off) are passed to `i2reg elastix register` only when set,
-    so the default command also runs with older versions of i2reg.
+    `initialize_with_mask`, `minimum_pyramid_size`, `auto_initialize`, `auto_mask`, `linear_pixel_size` and
+    `nonlinear_pixel_size` are passed to `i2reg elastix register` only when set (0 means not set for the sizes), so the
+    default command also runs with older versions of i2reg.
     """
     if cli_command_func is None:
         cli_command_func = get_i2reg_path
@@ -69,6 +80,10 @@ def make_registration_task(
         clip=clip,
         initialize_with_mask=initialize_with_mask,
         minimum_pyramid_size=minimum_pyramid_size,
+        auto_initialize=auto_initialize,
+        auto_mask=auto_mask,
+        linear_pixel_size=linear_pixel_size,
+        nonlinear_pixel_size=nonlinear_pixel_size,
     )
 
     commands = []
@@ -100,6 +115,14 @@ def make_registration_task(
         register_command.append("--initialize_with_mask")
     if minimum_pyramid_size > 0:
         register_command.extend(["--minimum_pyramid_size", str(minimum_pyramid_size)])
+    if auto_initialize:
+        register_command.append("--auto_initialize")
+    if auto_mask:
+        register_command.append("--auto_mask")
+    if linear_pixel_size > 0:
+        register_command.extend(["--linear_pixel_size", str(linear_pixel_size)])
+    if nonlinear_pixel_size > 0:
+        register_command.extend(["--nonlinear_pixel_size", str(nonlinear_pixel_size)])
     commands.append(register_command)
 
     # write command
@@ -143,7 +166,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
     _registration_model: ElastixReg | None = None
 
     WINDOW_TITLE = f"image2elastix: WSI Registration app (v{__version__})"
-    PROJECT_SUFFIX = ".wsireg"
+    PROJECT_SUFFIX = ELASTIX_PROJECT_SUFFIX
     RUN_DISABLED: bool = False
     OTHER_PROJECT: str = "Valis"
     IS_VALIS = False
@@ -166,7 +189,6 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             from image2image_reg.workflows.elastix import ElastixReg
 
             name = self.name_label.text() or "project"
-            name = ElastixReg.format_project_name(name)
             self._registration_model = ElastixReg(name=name, output_dir=self.CONFIG.output_dir, init=False)
         return self._registration_model
 
@@ -185,6 +207,10 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         cli_command_func: ty.Callable | None = None,
         initialize_with_mask: bool = False,
         minimum_pyramid_size: int = 0,
+        auto_initialize: bool = False,
+        auto_mask: bool = False,
+        linear_pixel_size: float = 0.0,
+        nonlinear_pixel_size: float = 0.0,
         **_kwargs: ty.Any,
     ) -> Task:
         """Make registration task."""
@@ -202,6 +228,10 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             cli_command_func=cli_command_func,
             initialize_with_mask=initialize_with_mask,
             minimum_pyramid_size=minimum_pyramid_size,
+            auto_initialize=auto_initialize,
+            auto_mask=auto_mask,
+            linear_pixel_size=linear_pixel_size,
+            nonlinear_pixel_size=nonlinear_pixel_size,
         )
 
     def get_registration_options(self) -> dict[str, ty.Any]:
@@ -209,12 +239,20 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         return {
             "initialize_with_mask": self.initialize_with_mask_check.isChecked(),
             "minimum_pyramid_size": self.minimum_pyramid_spin.value(),
+            "auto_initialize": self.auto_initialize_check.isChecked(),
+            "auto_mask": self.auto_mask_check.isChecked(),
+            "linear_pixel_size": self.linear_pixel_size_spin.value(),
+            "nonlinear_pixel_size": self.nonlinear_pixel_size_spin.value(),
         }
 
     def on_update_registration_config(self, _: ty.Any = None) -> None:
         """Store the registration options in the config."""
         self.CONFIG.initialize_with_mask = self.initialize_with_mask_check.isChecked()
         self.CONFIG.minimum_pyramid_size = self.minimum_pyramid_spin.value()
+        self.CONFIG.auto_initialize = self.auto_initialize_check.isChecked()
+        self.CONFIG.auto_mask = self.auto_mask_check.isChecked()
+        self.CONFIG.linear_pixel_size = self.linear_pixel_size_spin.value()
+        self.CONFIG.nonlinear_pixel_size = self.nonlinear_pixel_size_spin.value()
 
     def _make_registration_option_widgets(self, side_widget: QWidget) -> QWidget:
         """Make the collapsible section with opt-in elastix registration options."""
@@ -232,13 +270,53 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             step_size=8,
             value=self.CONFIG.minimum_pyramid_size,
             suffix=" px",
-            special_value="Off",
+            special_value="Default",
             tooltip=C.MINIMUM_PYRAMID_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        self.auto_initialize_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.AUTO_INITIALIZE_TOOLTIP,
+            value=self.CONFIG.auto_initialize,
+            func=self.on_update_registration_config,
+        )
+        self.auto_mask_check = hp.make_checkbox(
+            self,
+            "",
+            tooltip=C.AUTO_MASK_TOOLTIP,
+            value=self.CONFIG.auto_mask,
+            func=self.on_update_registration_config,
+        )
+        self.linear_pixel_size_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.5,
+            value=self.CONFIG.linear_pixel_size,
+            suffix=" um",
+            special_value="Off",
+            tooltip=C.LINEAR_PIXEL_SIZE_TOOLTIP,
+            func=self.on_update_registration_config,
+        )
+        self.nonlinear_pixel_size_spin = hp.make_double_spin_box(
+            self,
+            minimum=0,
+            maximum=100,
+            step_size=0.5,
+            value=self.CONFIG.nonlinear_pixel_size,
+            suffix=" um",
+            special_value="Off",
+            tooltip=C.NONLINEAR_PIXEL_SIZE_TOOLTIP,
             func=self.on_update_registration_config,
         )
         settings = hp.make_advanced_collapsible(side_widget, "Registration options", allow_checkbox=False)
         settings.addRow(hp.make_label(self, "Initialize with mask"), self.initialize_with_mask_check)
         settings.addRow(hp.make_label(self, "Minimum pyramid size"), self.minimum_pyramid_spin)
+        settings.addRow(hp.make_label(self, "Automatic start"), self.auto_initialize_check)
+        settings.addRow(hp.make_label(self, "Automatic tissue mask"), self.auto_mask_check)
+        settings.addRow(hp.make_label(self, "Linear pixel size"), self.linear_pixel_size_spin)
+        settings.addRow(hp.make_label(self, "Non-linear pixel size"), self.nonlinear_pixel_size_spin)
         return settings
 
     def setup_events(self, state: bool = True) -> None:
@@ -552,7 +630,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             allow_channels=False,
             allow_save=False,
             available_formats=ALLOWED_ELASTIX_FORMATS,
-            project_extension=[".i2wsireg.json", ".i2wsireg.toml", ".config.json", ".wsireg", ".i2reg"],
+            project_extension=[".i2wsireg.json", ".i2wsireg.toml", ".config.json", *ELASTIX_PROJECT_SUFFIXES, ".i2reg"],
             allow_geojson=True,
             allow_import_project=True,
             confirm_czi=True,
@@ -675,7 +753,7 @@ class ImageElastixWindow(ImageWsiWindow):
     APP_NAME = "elastix"
 
     WINDOW_TITLE = f"image2elastix: WSI Registration app (v{__version__})"
-    PROJECT_SUFFIX = ".wsireg"
+    PROJECT_SUFFIX = ELASTIX_PROJECT_SUFFIX
     RUN_DISABLED: bool = False
     OTHER_PROJECT: str = "Valis"
     IS_VALIS = False

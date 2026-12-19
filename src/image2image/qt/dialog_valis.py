@@ -18,7 +18,7 @@ from qtpy.QtWidgets import QComboBox, QWidget
 
 from image2image import __version__
 from image2image.config import STATE, ValisConfig, get_valis_config
-from image2image.enums import ALLOWED_VALIS_FORMATS
+from image2image.enums import ALLOWED_VALIS_FORMATS, ELASTIX_PROJECT_SUFFIX, ELASTIX_PROJECT_SUFFIXES
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
@@ -385,7 +385,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         self.registration_model.merge_images = self.write_merged_check.isChecked()
         self.registration_model.name = name
         self.registration_model.output_dir = output_dir
-        if self.registration_model.project_dir.with_suffix(".wsireg").exists() and not hp.confirm(
+        project_dir = Path(output_dir) / name
+        if project_dir.suffix not in ELASTIX_PROJECT_SUFFIXES:
+            project_dir = project_dir.with_suffix(ELASTIX_PROJECT_SUFFIX)
+        if project_dir.exists() and not hp.confirm(
             self, f"Project <b>{self.registration_model.name}</b> already exists.<br><b>Overwrite?</b>"
         ):
             return

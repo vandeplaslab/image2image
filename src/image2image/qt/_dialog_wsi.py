@@ -25,7 +25,7 @@ from superqt.utils import GeneratorWorker, create_worker, qdebounced
 import image2image.constants as C
 import image2image.qt.helpers as ih
 from image2image.config import STATE, ValisConfig
-from image2image.enums import LEVEL_TO_PYRAMID, PYRAMID_TO_LEVEL
+from image2image.enums import ELASTIX_PROJECT_SUFFIXES, LEVEL_TO_PYRAMID, PYRAMID_TO_LEVEL
 from image2image.models.data import DataModel
 from image2image.qt._dialog_base import BasePluginMixin
 from image2image.qt._dialog_mixins import SingleViewerMixin, SingleViewerPluginMixin
@@ -438,8 +438,15 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         try:
             if not name:
                 object_name = "error"
-            if name and self.output_dir and (self.output_dir / name).with_suffix(self.PROJECT_SUFFIX).exists():
-                object_name = "warning"
+            if name and self.output_dir:
+                path = self.output_dir / name
+                model = self._registration_model
+                if model and path.resolve() == model.project_dir.with_suffix(""):
+                    path = model.project_dir
+                elif self.IS_VALIS or path.suffix not in ELASTIX_PROJECT_SUFFIXES:
+                    path = path.with_suffix(self.PROJECT_SUFFIX)
+                if path.exists():
+                    object_name = "warning"
         except Exception:  # noqa
             object_name = "error"
         hp.set_object_name(self.name_label, object_name=object_name)
@@ -515,7 +522,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
                 path = path.parent
             if path.name == "Images":
                 path = path.parent
-            if path.suffix in [".wsireg", ".valis"]:
+            if path.suffix in (*ELASTIX_PROJECT_SUFFIXES, ".valis"):
                 path = path.parent
             common_output_dir.append(path)
         # update the output directory if the directory is currently not set AND all the files are coming from the

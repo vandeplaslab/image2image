@@ -21,6 +21,7 @@ from qtpy.QtWidgets import QLayout
 from tqdm import tqdm
 
 from image2image.config import get_elastix3d_config
+from image2image.enums import ELASTIX_PROJECT_SUFFIX
 from image2image.utils.utilities import (
     copy_layer_spatial_calibration,
     format_group_info,
@@ -555,12 +556,12 @@ class ConfigDialog(WsiPrepMixin):
         project_prefix, project_suffix = self._get_suffix_prefix()
         get_elastix3d_config().project_tag = project_tag = self.project_tag.text() or "group"
         if group:
-            return f"{project_prefix}{project_tag}={group.group_id}{project_suffix}.wsireg"
-        return f"{project_prefix}{project_tag}{project_suffix}.wsireg"
+            return f"{project_prefix}{project_tag}={group.group_id}{project_suffix}{ELASTIX_PROJECT_SUFFIX}"
+        return f"{project_prefix}{project_tag}{project_suffix}{ELASTIX_PROJECT_SUFFIX}"
 
     def on_export(self):
         """Export to disk."""
-        if list(self.output_dir.glob("*.wsireg")) and not hp.confirm(
+        if any(self.output_dir.glob(f"*{ELASTIX_PROJECT_SUFFIX}")) and not hp.confirm(
             self,
             "Are you sure you wish to overwrite existing files?",
             "Are you sure?",
