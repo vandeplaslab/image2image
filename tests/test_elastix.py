@@ -202,5 +202,11 @@ def test_measure_quality_from_window(qtbot, tmp_path, monkeypatch) -> None:
     assert dialog.table.item(0, 0).text().startswith("a » b: warn")
     assert "Registration quality" in toasts[-1][0]
 
+    # the task was cancelled
+    dialog.measure_btn.click()
+    assert not dialog.measure_btn.isEnabled()
+    QUEUE.evt_cancelled.emit(queued[-1])
+    assert dialog.measure_btn.isEnabled()
+
     dialog.close()
     assert plugin._quality_dlg is None

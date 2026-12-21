@@ -373,6 +373,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
 
         connect(QUEUE.evt_errored, self.on_registration_finished, state=state)
         connect(QUEUE.evt_finished, self.on_registration_finished, state=state)
+        connect(QUEUE.evt_cancelled, self._refresh_quality_dialog, state=state)
         connect(QUEUE.evt_started, self._on_queue_started, state=state)
         connect(QUEUE.evt_empty, self.spinner.hide, state=state)
 
@@ -447,7 +448,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             hp.toast(
                 self,
                 "Registration quality",
-                "Could not measure the quality of the registrations. See the queue for details.",
+                "Could not measure the quality of all registrations, e.g. when their pre-processing changed since they"
+                " were registered. See the queue for details.",
                 icon="error",
                 position="top_left",
             )
