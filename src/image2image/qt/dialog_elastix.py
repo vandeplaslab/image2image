@@ -39,6 +39,8 @@ if ty.TYPE_CHECKING:
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.elastix import ElastixReg
 
+    from image2image.qt._wsi._quality import QualityDialog
+
 
 def make_registration_task(
     project: ElastixReg,
@@ -159,12 +161,37 @@ def make_registration_task(
     )
 
 
+def make_quality_task(project_dir: PathLike, cli_command_func: ty.Callable | None = get_i2reg_path) -> Task:
+    """Make a task that measures the quality of the registrations of a project again (`i2reg elastix quality`)."""
+    if cli_command_func is None:
+        cli_command_func = get_i2reg_path
+    project_dir = Path(project_dir)
+    command = [
+        cli_command_func(),
+        "--no_color",
+        "--debug",
+        "elastix",
+        "quality",
+        "--project_dir",
+        pad_str(project_dir),
+    ]
+    return Task(
+        task_id=hash_parameters(project_dir=project_dir, quality=True),
+        task_name=f"{project_dir!s}",
+        task_name_repr=hp.hyper(project_dir, value=f"{project_dir.name} (quality)"),
+        task_name_tooltip=str(project_dir),
+        commands=[command],
+        metadata={"project_dir": project_dir, "quality": True},
+    )
+
+
 class ImageElastixPlugin(ImageWsiPluginWidget):
     """Image viewer plugin widget."""
 
     APP_NAME = "elastix"
 
     _registration_model: ElastixReg | None = None
+    _quality_dlg: QualityDialog | None = None
 
     WINDOW_TITLE = f"image2elastix: WSI Registration app (v{__version__})"
     PROJECT_SUFFIX = ELASTIX_PROJECT_SUFFIX
@@ -357,10 +384,83 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         """
         self.spinner.show()
 
-    def on_registration_finished(self, task: Task, _: ty.Any = None) -> None:
-        """Report the quality of the registrations, then open the viewer when requested."""
+    def on_registration_finished(self, task: Task, error: ty.Any = None) -> None:
+        """Report the quality of the registrations, then open the viewer when requested.
+
+        Called for finished and failed tasks; `error` is only given for failed ones.
+        """
+        if (task.metadata or {}).get("quality"):
+            self._on_quality_measured(task, failed=error is not None)
+            return
         self.show_registration_quality(task)
-        super().on_registration_finished(task, _)
+        self._refresh_quality_dialog(task)
+        super().on_registration_finished(task, error)
+
+    def on_open_quality_dialog(self) -> None:
+        """Open the dialog with the measured quality of the registrations of the current project."""
+        from image2image_reg.workflows.elastix import ElastixReg
+
+        project_dir = self.registration_model.project_dir
+        if not (project_dir / ElastixReg.REGISTERED_CONFIG_NAME).exists():
+            hp.toast(
+                self,
+                "Not registered",
+                "Register the project first, or load a project that was registered.",
+                icon="warning",
+                position="top_left",
+            )
+            return
+        if self._quality_dlg is not None and self._quality_dlg.project_dir != project_dir:
+            self._quality_dlg.close()
+        if self._quality_dlg is None:
+            from image2image.qt._wsi._quality import QualityDialog
+
+            self._quality_dlg = QualityDialog(self, project_dir)
+            self._quality_dlg.evt_measure.connect(self.on_measure_quality)
+            self._quality_dlg.evt_close.connect(self.on_remove_quality_dialog)
+            self._quality_dlg.set_measuring(QUEUE.is_queued(make_quality_task(project_dir).task_id))
+        self._quality_dlg.show_in_center_of_widget(self)
+
+    def on_remove_quality_dialog(self) -> None:
+        """Forget the quality dialog once it is closed."""
+        self._quality_dlg = None
+
+    def on_measure_quality(self) -> None:
+        """Queue measuring the quality of the registrations of the project shown in the quality dialog."""
+        if self._quality_dlg is None:
+            return
+        task = make_quality_task(self._quality_dlg.project_dir)
+        if QUEUE.is_queued(task.task_id):
+            hp.toast(
+                self, "Already queued", "The quality is already being measured.", icon="warning", position="top_left"
+            )
+            return
+        if QUEUE.is_finished(task.task_id):
+            self.queue_popup.queue_list.on_remove_task(task.task_id)
+        QUEUE.add_task(task, add_delayed=False)
+        self._quality_dlg.set_measuring(True)
+
+    def _on_quality_measured(self, task: Task, failed: bool) -> None:
+        """Show the quality that was measured again, or that it could not be measured."""
+        self._refresh_quality_dialog(task)
+        if failed:
+            hp.toast(
+                self,
+                "Registration quality",
+                "Could not measure the quality of the registrations. See the queue for details.",
+                icon="error",
+                position="top_left",
+            )
+        else:
+            self.show_registration_quality(task)
+
+    def _refresh_quality_dialog(self, task: Task) -> None:
+        """Show the latest quality in the quality dialog when it shows the project of the task."""
+        project_dir = (task.metadata or {}).get("project_dir")
+        if self._quality_dlg is None or project_dir is None or Path(project_dir) != self._quality_dlg.project_dir:
+            return
+        self._quality_dlg.refresh()
+        self._quality_dlg.set_measuring(False)
 
     def show_registration_quality(self, task: Task) -> None:
         """Show the measured quality of each registration of the task's project (pass, warn or fail)."""
@@ -377,6 +477,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         for source, target, quality in results:
             logger.info(f"Quality of the registration of {source} to {target}: {format_quality(quality)}")
             lines.append(f"<b>{source} » {target}</b>: {format_quality(quality)}")
+        lines.append("Click <b>Quality...</b> for the details.")
         statuses = {quality["status"] for _, _, quality in results}
         icon = "error" if "fail" in statuses else "warning" if "warn" in statuses else "success"
         hp.toast(self, "Registration quality", "<br>".join(lines), icon=icon, position="top_left", duration=15_000)
@@ -682,6 +783,13 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
             self, "Merge...", tooltip="Specify images to merge...", func=self.on_open_merge_dialog
         )
         self.merge_btn.hide()
+        self.quality_btn = hp.make_btn(
+            self,
+            "Quality...",
+            tooltip="Show how well each registration of the project overlays the images (tissue overlap, image"
+            " similarity and sanity of the transform), and measure it again...",
+            func=self.on_open_quality_dialog,
+        )
         self._make_visibility_options()
 
         side_layout = hp.make_form_layout(parent=side_widget, margin=3)
@@ -702,7 +810,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
         )
         side_layout.addRow(self.modality_list)
         side_layout.addRow(hp.make_h_layout(self.use_preview_check, self.hide_others_check, margin=2, spacing=2))
-        side_layout.addRow(hp.make_h_layout(self.mask_btn, self.crop_btn, self.merge_btn, spacing=2))
+        side_layout.addRow(hp.make_h_layout(self.mask_btn, self.crop_btn, self.merge_btn, self.quality_btn, spacing=2))
         # Registration paths
         self.registration_settings = hp.make_advanced_collapsible(
             side_widget,
