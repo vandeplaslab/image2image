@@ -125,6 +125,22 @@ class Launcher(QtDialog):
                 ),
                 _make_tile(
                     self,
+                    "Valis<br>App",
+                    constants.VALIS_TEXT,
+                    "valis",
+                    partial(self.on_open_app, Window.on_open_valis),
+                    icon_kws=None if STATE.allow_valis else {"color": THEMES.get_hex_color("warning")},
+                    warning=constants.VALIS_WARNING,
+                ),
+                stretch_after=True,
+                spacing=2,
+                margin=2,
+            ),
+        )
+        layout.addRow(
+            hp.make_h_layout(
+                _make_tile(
+                    self,
                     "Elastix/Valis<br>Runner",
                     constants.RUNNER_TEXT,
                     "queue",
@@ -147,15 +163,6 @@ class Launcher(QtDialog):
                     partial(self.on_open_app, Window.on_open_validate),
                     icon_kws={"color": THEMES.get_hex_color("warning")},
                     warning=constants.EXPERIMENTAL_WARNING,
-                ),
-                _make_tile(
-                    self,
-                    "Valis<br>App",
-                    constants.VALIS_TEXT,
-                    "valis",
-                    partial(self.on_open_app, Window.on_open_valis),
-                    icon_kws=None if STATE.allow_valis else {"color": THEMES.get_hex_color("warning")},
-                    warning=constants.VALIS_WARNING,
                 ),
                 stretch_after=True,
                 spacing=2,
