@@ -51,6 +51,7 @@ def make_registration_task(
     clip: str = "remove",
     with_i2reg: bool = True,
     cli_command_func: ty.Callable | None = get_i2reg_path,
+    write_native: bool = False,
 ) -> Task:
     """Make registration task."""
     if cli_command_func is None:
@@ -59,14 +60,19 @@ def make_registration_task(
         project_dir=project.project_dir,
         write_transformed=write_transformed,
         write_not_registered=write_not_registered,
+        write_attached=write_attached,
         write_merged=write_merged,
+        remove_merged=remove_merged,
         as_uint8=as_uint8,
         rename=rename,
+        clip=clip,
+        write_native=write_native,
     )
 
+    program = cli_command_func() if with_i2reg else "i2reg"
     commands = []
     register_command = [
-        cli_command_func() if with_i2reg else "i2reg",
+        program,
         "--no_color",
         "--debug",
         "valis",
@@ -78,7 +84,7 @@ def make_registration_task(
     commands.append(register_command)
     if any([write_attached, write_transformed, write_not_registered, write_merged]):
         write_command = [
-            cli_command_func(),
+            program,
             "--no_color",
             "--debug",
             "valis",
@@ -94,6 +100,9 @@ def make_registration_task(
             "--rename" if rename else "--no_rename",
             "--clip",
             pad_str(clip),
+            "--native_resolution" if write_native else "--no_native_resolution",
+            # files of an earlier export could have been written with other options
+            "--overwrite",
         ]
         commands.append(write_command)
     return Task(
@@ -143,7 +152,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         remove_merged: bool = False,
         as_uint8: bool = False,
         rename: bool = False,
+        clip: str = "remove",
         with_i2reg: bool = True,
+        cli_command_func: ty.Callable | None = get_i2reg_path,
+        write_native: bool = False,
         **_kwargs: ty.Any,
     ) -> Task:
         """Make registration task."""
@@ -156,7 +168,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             remove_merged=remove_merged,
             as_uint8=as_uint8,
             rename=rename,
+            clip=clip,
             with_i2reg=with_i2reg,
+            cli_command_func=cli_command_func,
+            write_native=write_native,
         )
 
     @property

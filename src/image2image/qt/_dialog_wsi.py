@@ -466,16 +466,9 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         task = self._queue_registration_model(add_delayed=False, save=False, cli=True)
         if not isinstance(task, Task):
             return
-        commands_ = [" ".join(command) for command in task.command_iter()]
-        commands = []
-        if which == "preprocess":
-            commands = [commands_[0]]
-        if which == "registration":
-            commands = [commands_[1]]
-        elif which == "transformation" and len(commands_) == 3:
-            commands = [commands_[2]]
-        elif which == "all":
-            commands = commands_
+        # Valis has no pre-processing command, so commands are selected by name rather than by position
+        name = {"preprocess": "preprocess", "registration": "register", "transformation": "write"}.get(which)
+        commands = [" ".join(command) for command in task.command_iter() if name is None or name in command]
         if commands:
             commands_str = "; ".join(commands)
             commands_str = commands_str.replace("--no_color --debug", "--debug")
@@ -1250,6 +1243,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
             "<b>clip</b> will clip points to the image size.<br>"
             "<b>remove</b> will remove points outside of the image.<br>"
             "<b>part-remove</b> will remove points outside of the image, but keep the part that is inside.",
+            func=self.on_update_config,
         )
 
         self.as_uint8 = hp.make_checkbox(
