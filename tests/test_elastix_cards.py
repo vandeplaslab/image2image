@@ -127,16 +127,18 @@ def test_task_uses_clip_and_native_resolution(tmp_path) -> None:
     """Export options from the UI end up in the write command and the task id."""
     project = ElastixReg(name="test", output_dir=tmp_path, init=False)
 
-    def _make(clip: str):
+    def _make(clip: str, **kwargs):
         return ImageElastixPlugin.make_registration_task(
-            project, write_transformed=True, write_native=True, clip=clip, cli_command_func=lambda: "i2reg"
+            project, write_transformed=True, write_native=True, clip=clip, cli_command_func=lambda: "i2reg", **kwargs
         )
 
     task = _make("ignore")
     write_command = task.commands[-1]
     assert "--native_resolution" in write_command
+    assert "--overwrite" in write_command
     assert write_command[write_command.index("--clip") + 1].strip("\"'") == "ignore"
     assert task.task_id != _make("clip").task_id
+    assert task.task_id != _make("ignore", remove_merged=True).task_id
 
 
 def test_task_passes_registration_options_only_when_set(tmp_path) -> None:

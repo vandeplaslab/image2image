@@ -77,6 +77,7 @@ def make_registration_task(
         write_attached=write_attached,
         write_merged=write_merged,
         write_native=write_native,
+        remove_merged=remove_merged,
         as_uint8=as_uint8,
         rename=rename,
         clip=clip,
@@ -148,6 +149,8 @@ def make_registration_task(
             "--rename" if rename else "--no_rename",
             "--clip",
             pad_str(clip),
+            # exports made with other settings (e.g. clip) must be replaced
+            "--overwrite",
         ]
         commands.append(write_command)
 
