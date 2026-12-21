@@ -573,3 +573,36 @@ def test_apply_action_rejects_unknown_options(plugin, monkeypatch, tmp_path, opt
     monkeypatch.setattr(plugin, "on_show_modalities", lambda *_args: None)
     plugin._on_apply_action(option)
     assert bool(calls) is applied
+
+
+def test_loading_missing_project_notifies_user(
+    plugin: ImageElastixPlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project that no longer exists is reported to the user instead of failing silently."""
+    toasts = []
+    monkeypatch.setattr(hp, "long_toast", lambda *args, **_kwargs: toasts.append(args))
+    old_model = plugin.registration_model
+
+    plugin._on_load_from_project(tmp_path / "missing.elastix")
+
+    assert len(toasts) == 1
+    assert "does not exist" in toasts[0][2]
+    assert plugin.registration_model is old_model
+
+
+def test_loading_project_with_moved_image_notifies_user(
+    plugin: ImageElastixPlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project whose images were moved away is reported with the missing path."""
+    project = ElastixReg(project_dir=tmp_path / "demo.elastix")
+    image_path = _write_image(tmp_path / "images" / "image.tiff")
+    project.add_modality(name="image", path=image_path, preprocessing=Preprocessing.fluorescence())
+    project.save()
+    image_path.unlink()
+    toasts = []
+    monkeypatch.setattr(hp, "long_toast", lambda *args, **_kwargs: toasts.append(args))
+
+    plugin._on_load_from_project(project.project_dir)
+
+    assert len(toasts) == 1
+    assert "image.tiff" in toasts[0][2]

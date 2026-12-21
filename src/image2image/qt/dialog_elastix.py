@@ -679,6 +679,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                 try:
                     project = ElastixReg.from_path(project_path, quick=True)
                 except ValueError:
+                    if not project_path.exists():
+                        raise
                     ElastixReg.update_paths(project_path, project_path.parent)
                     project = ElastixReg.from_path(project_path, quick=True)
                 if project:
@@ -693,8 +695,8 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                     paths = [project.get_modality(modality).path for modality in modalities]
                     if paths:
                         self._image_widget.on_set_path(paths)
-            except ValueError:
-                logger.exception(f"Could not load project from {path_}")
+            except (OSError, KeyError, ValueError) as exc:
+                self._notify_project_load_failed(path_, exc)
 
     def save_model(self) -> Path | None:
         """Save model in the current state."""

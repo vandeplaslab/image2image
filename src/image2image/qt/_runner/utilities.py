@@ -107,8 +107,7 @@ def load_registration_project(path: Path) -> RunnerProject:
             return _load_valis_project(path)
         except (FileNotFoundError, ImportError, ValueError) as exc:
             errors.append(f"{kind}: {exc}")
-    message = "; ".join(errors) if errors else "unsupported project"
-    raise ValueError(f"Could not load registration project from {path}: {message}")
+    raise ValueError("; ".join(errors) if errors else "unsupported project")
 
 
 def _load_elastix_project(path: Path) -> RunnerProject:
@@ -119,6 +118,8 @@ def _load_elastix_project(path: Path) -> RunnerProject:
     try:
         project = ElastixReg.from_path(project_dir, quick=True)
     except ValueError:
+        if not project_dir.exists():
+            raise
         ElastixReg.update_paths(project_dir, project_dir.parent)
         project = ElastixReg.from_path(project_dir, quick=True)
     return RunnerProject("elastix", Path(project.project_dir), project)

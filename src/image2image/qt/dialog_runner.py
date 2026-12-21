@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import typing as ty
 from pathlib import Path
 
@@ -128,7 +129,13 @@ class ImageRunnerWindow(Window):
                 project = load_registration_project(path)
             except (FileNotFoundError, ImportError, ValueError) as exc:
                 logger.exception(f"Could not load registration project from {path}: {exc}")
-                hp.toast(self, "Load failed", f"Could not load {hp.hyper(path)}.", icon="error", position="top_left")
+                hp.long_toast(
+                    self,
+                    "Load failed",
+                    f"Could not load {hp.hyper(path)}.<br><b>Reason</b>: {html.escape(str(exc))}",
+                    icon="error",
+                    position="top_left",
+                )
                 continue
             if project.project_dir in self.projects:
                 logger.debug(f"Registration project is already loaded: {project.project_dir}")

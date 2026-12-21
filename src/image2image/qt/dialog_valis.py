@@ -462,8 +462,8 @@ class ImageValisPlugin(ImageWsiPluginWidget):
                     paths = [modality.path for modality in project.modalities.values()]
                     if paths:
                         self._image_widget.on_set_path(paths)
-            except ValueError:
-                logger.exception(f"Could not load project from {path_}")
+            except (OSError, KeyError, ValueError) as exc:
+                self._notify_project_load_failed(path_, exc)
 
     def _validate(self) -> None:
         """Validate project."""

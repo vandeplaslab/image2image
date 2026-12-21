@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import threading
 import typing as ty
@@ -166,6 +167,17 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         self._cancel_all_image_jobs()
         self._image_widget.on_close_dataset(force=True)
         return True
+
+    def _notify_project_load_failed(self, path: PathLike, exc: Exception) -> None:
+        """Log and notify the user that a project could not be loaded, including the reason."""
+        logger.exception(f"Could not load project from {path}")
+        hp.long_toast(
+            self,
+            "Could not load project",
+            f"Could not load project from {hp.hyper(path)}.<br><b>Reason</b>: {html.escape(str(exc))}",
+            icon="error",
+            position="top_left",
+        )
 
     def _read_and_preprocess(
         self, reader: BaseReader, pyramid: int, preprocessing: Preprocessing

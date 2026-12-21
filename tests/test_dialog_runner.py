@@ -44,6 +44,22 @@ def test_load_elastix_project(tmp_path: Path, suffix: str) -> None:
         assert loaded.project_dir == project.project_dir
 
 
+def test_load_missing_project_reports_reason(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A project that cannot be loaded shows the reason to the user."""
+    import qtextra.helpers as hp
+
+    window = ImageRunnerWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    toasts = []
+    monkeypatch.setattr(hp, "long_toast", lambda *args, **_kwargs: toasts.append(args))
+
+    window.on_add_project_paths([tmp_path / "missing.elastix"])
+
+    assert not window.projects
+    assert len(toasts) == 1
+    assert "does not exist" in toasts[0][2]
+
+
 def test_has_registration_images(tmp_path) -> None:
     """Detect image output files in the project Images directory."""
     assert not has_registration_images(tmp_path)
