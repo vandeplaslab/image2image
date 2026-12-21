@@ -110,6 +110,7 @@ def make_registration_task(
         "--project_dir",
         pad_str(project.project_dir),
         "--no_write",
+        "--zoom",
     ]
     if initialize_with_mask:
         register_command.append("--initialize_with_mask")
