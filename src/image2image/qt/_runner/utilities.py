@@ -118,7 +118,7 @@ def _load_elastix_project(path: Path) -> RunnerProject:
     try:
         project = ElastixReg.from_path(project_dir, quick=True)
     except ValueError:
-        if not project_dir.exists():
+        if not (project_dir / ElastixReg.CONFIG_NAME).exists():
             raise
         ElastixReg.update_paths(project_dir, project_dir.parent)
         project = ElastixReg.from_path(project_dir, quick=True)

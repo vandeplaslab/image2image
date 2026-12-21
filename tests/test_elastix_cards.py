@@ -606,3 +606,16 @@ def test_loading_project_with_moved_image_notifies_user(
 
     assert len(toasts) == 1
     assert "image.tiff" in toasts[0][2]
+
+
+def test_loading_non_project_folder_reports_reason(
+    plugin: ImageElastixPlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing folder that is not a project reports why, not a low-level file error."""
+    toasts = []
+    monkeypatch.setattr(hp, "long_toast", lambda *args, **_kwargs: toasts.append(args))
+
+    plugin._on_load_from_project(tmp_path)
+
+    assert len(toasts) == 1
+    assert "is not a valid ElastixReg project" in toasts[0][2]

@@ -679,7 +679,7 @@ class ImageElastixPlugin(ImageWsiPluginWidget):
                 try:
                     project = ElastixReg.from_path(project_path, quick=True)
                 except ValueError:
-                    if not project_path.exists():
+                    if not (project_path / ElastixReg.CONFIG_NAME).exists():
                         raise
                     ElastixReg.update_paths(project_path, project_path.parent)
                     project = ElastixReg.from_path(project_path, quick=True)

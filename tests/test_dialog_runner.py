@@ -60,6 +60,26 @@ def test_load_missing_project_reports_reason(qtbot: QtBot, tmp_path: Path, monke
     assert "does not exist" in toasts[0][2]
 
 
+def test_load_non_project_folder_reports_reason(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing folder that is not a project is reported instead of raising."""
+    import qtextra.helpers as hp
+
+    window = ImageRunnerWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    toasts = []
+    monkeypatch.setattr(hp, "long_toast", lambda *args, **_kwargs: toasts.append(args))
+    folder = tmp_path / "not_a_project"
+    folder.mkdir()
+
+    window.on_add_project_paths([folder])
+
+    assert not window.projects
+    assert len(toasts) == 1
+    assert "is not a valid" in toasts[0][2]
+
+
 def test_has_registration_images(tmp_path) -> None:
     """Detect image output files in the project Images directory."""
     assert not has_registration_images(tmp_path)
