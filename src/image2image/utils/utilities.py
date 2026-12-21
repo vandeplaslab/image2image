@@ -153,6 +153,30 @@ def ensure_list(value: ty.Any) -> list[ty.Any]:
     return value
 
 
+def list_paths_safe(directory: PathLike) -> tuple[list[Path], list[OSError]]:
+    """Recursively list all files and directories in `directory`, skipping any that cannot be read.
+
+    Unlike `Path.rglob`, this does not abort when a sub-directory is inaccessible (e.g. permission denied or a
+    network error), but collects the error and carries on.
+
+    Returns
+    -------
+    paths : list[Path]
+        All files and directories that could be listed.
+    errors : list[OSError]
+        Errors raised while scanning directories.
+    """
+    import os
+
+    paths: list[Path] = []
+    errors: list[OSError] = []
+    for root, dirnames, filenames in os.walk(directory, onerror=errors.append):
+        root_path = Path(root)
+        paths.extend(root_path / name for name in dirnames)
+        paths.extend(root_path / name for name in filenames)
+    return paths, errors
+
+
 def get_groups(filenames: list[str], keyword: str, by_slide: bool = False) -> dict[str, list[str]]:
     """Get groups."""
     groups: dict[str, list[str]] = {"no group": []}

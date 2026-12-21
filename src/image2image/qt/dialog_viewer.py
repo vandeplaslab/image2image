@@ -19,7 +19,12 @@ from image2image.config import get_viewer_config
 from image2image.enums import ALLOWED_PROJECT_VIEWER_FORMATS
 from image2image.qt._dialog_mixins import SingleViewerMixin
 from image2image.qt._dialogs._select import LoadWidget
-from image2image.utils.utilities import MICROMETER_UNITS, ensure_extension, get_resolution_options
+from image2image.utils.utilities import (
+    MICROMETER_UNITS,
+    ensure_extension,
+    get_resolution_options,
+    list_paths_safe,
+)
 
 if ty.TYPE_CHECKING:
     from image2image_io.readers import ShapesReader
@@ -68,8 +73,18 @@ class ImageViewerWindow(SingleViewerMixin):
                 image_path = [image_path]
             self._image_widget.on_set_path(image_path)
         if image_dir:
-            image_path = list(Path(image_dir).rglob("*"))
-            self._image_widget.on_set_path(image_path)
+            image_path, errors = list_paths_safe(image_dir)
+            for error in errors:
+                logger.warning(f"Could not read '{error.filename}' when opening images: {error}")
+            if errors:
+                hp.toast(
+                    self,
+                    "Some paths could not be read",
+                    f"Skipped {len(errors)} location(s) in <b>{image_dir}</b> that could not be read. See log for details.",
+                    icon="warning",
+                )
+            if image_path:
+                self._image_widget.on_set_path(image_path)
 
     @staticmethod
     def _setup_config() -> None:

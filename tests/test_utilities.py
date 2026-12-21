@@ -9,6 +9,7 @@ from image2image.utils.utilities import (
     get_groups,
     get_random_hex_color,
     get_simple_contrast_limits,
+    list_paths_safe,
     pad_str,
     round_to_half,
 )
@@ -103,3 +104,39 @@ def test_get_simple_contrast_limits_widens_float_constant_range() -> None:
     contrast_limits, _ = get_simple_contrast_limits(np.zeros((2, 2), dtype=np.float32))
 
     assert contrast_limits == (0.0, 0.001)
+
+
+def test_list_paths_safe(tmp_path, monkeypatch):
+    """Test list_paths_safe skips unreadable directories instead of raising."""
+    import os
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "image.tiff").touch()
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "hidden.tiff").touch()
+    (tmp_path / "top.tiff").touch()
+
+    original_scandir = os.scandir
+
+    def _scandir(path):
+        if os.fspath(path).endswith("broken"):
+            raise OSError(59, "An unexpected network error occurred", os.fspath(path))
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    paths, errors = list_paths_safe(tmp_path)
+    assert set(paths) == {
+        tmp_path / "a",
+        tmp_path / "a" / "image.tiff",
+        tmp_path / "broken",
+        tmp_path / "top.tiff",
+    }
+    assert len(errors) == 1
+    assert errors[0].filename.endswith("broken")
+
+
+def test_list_paths_safe_missing(tmp_path):
+    """Test list_paths_safe with a directory that does not exist."""
+    paths, errors = list_paths_safe(tmp_path / "missing")
+    assert paths == []
+    assert len(errors) == 1
