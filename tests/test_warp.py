@@ -114,7 +114,11 @@ def _place_landmarks(plugin: dialog_warp.LandmarkWarpPlugin) -> None:
     plugin._update_layer_points(plugin.moving_points_layer, moving_xy[:, ::-1])
 
 
-def test_warp_window_fits_and_previews_linear_and_tps(window: LandmarkWarpWindow) -> None:
+def _wait_for_preview(qtbot: QtBot, plugin: dialog_warp.LandmarkWarpPlugin) -> None:
+    qtbot.waitUntil(lambda: plugin._preview_worker is None, timeout=10_000)
+
+
+def test_warp_window_fits_and_previews_linear_and_tps(qtbot: QtBot, window: LandmarkWarpWindow) -> None:
     plugin = window.plugin
     _place_landmarks(plugin)
     plugin._on_run()
@@ -131,6 +135,7 @@ def test_warp_window_fits_and_previews_linear_and_tps(window: LandmarkWarpWindow
     plugin._on_run()
     assert plugin.landmark_fit.transform.tps is not None
     assert plugin.landmark_fit.errors.max() < 0.5
+    _wait_for_preview(qtbot, plugin)
     assert plugin._raster_preview
     assert plugin.transformed_moving_image_layer.data.shape == (160, 200)
 
@@ -292,7 +297,47 @@ def test_detection_failure_explains_and_opens_settings(window: LandmarkWarpWindo
     assert "preprocessing" in messages[0]
 
 
-def test_preview_checkbox_and_description(window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
+def test_preview_reuses_source_and_layer(qtbot: QtBot, window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
+    """Later previews re-warp the cached moving level and update the same layer instead of re-adding it."""
+    from image2image.utils import warp_preview as module
+
+    loads = []
+    original = module.load_preview_source
+    monkeypatch.setattr(module, "load_preview_source", lambda *args: loads.append(1) or original(*args))
+    plugin = window.plugin
+    _place_landmarks(plugin)
+    plugin.model_choice.setCurrentText("tps (non-linear)")
+    plugin._on_run()
+    _wait_for_preview(qtbot, plugin)
+    layer = plugin.transformed_moving_image_layer
+    first = layer.data.copy()
+
+    fixed = plugin.fixed_points_layer.data.copy()
+    fixed[0] += 5
+    plugin._update_layer_points(plugin.fixed_points_layer, fixed)
+    plugin._on_run()
+    _wait_for_preview(qtbot, plugin)
+    assert plugin.transformed_moving_image_layer is layer
+    assert not np.array_equal(layer.data, first)
+    assert len(loads) == 1
+
+
+def test_preview_keeps_only_newest_request(qtbot: QtBot, window: LandmarkWarpWindow) -> None:
+    """Edits made while a preview is computed queue one more preview, not one per edit."""
+    plugin = window.plugin
+    _place_landmarks(plugin)
+    plugin.model_choice.setCurrentText("tps (non-linear)")
+    plugin._on_run()
+    assert plugin._preview_worker is not None
+    plugin._on_run()
+    plugin._on_run()
+    assert plugin._preview_pending is not None
+    _wait_for_preview(qtbot, plugin)
+    assert plugin._preview_pending is None
+    assert plugin._raster_preview
+
+
+def test_preview_checkbox_and_description(qtbot: QtBot, window: LandmarkWarpWindow, monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(READER_CONFIG, "show_transformed", True)
     plugin = window.plugin
     assert "at least 3" in plugin.preview_info.text()
@@ -301,6 +346,7 @@ def test_preview_checkbox_and_description(window: LandmarkWarpWindow, monkeypatc
     assert "affine transform at full resolution" in plugin.preview_info.text()
     plugin.model_choice.setCurrentText("tps (non-linear)")
     plugin._on_run()
+    _wait_for_preview(qtbot, plugin)
     assert "tps model at reduced resolution" in plugin.preview_info.text()
 
     plugin.preview_check.setChecked(False)

@@ -28,6 +28,27 @@ def _select_level(data: ty.Any, max_side: int) -> tuple[ty.Any, np.ndarray]:
     return level, full / np.asarray(level.shape[:2])
 
 
+class PreviewSource(ty.NamedTuple):
+    """Moving image level read into memory once, so later previews only re-warp it."""
+
+    array: np.ndarray
+    factor: np.ndarray
+    max_side: int
+
+
+def load_preview_source(data: ty.Any, max_side: int = 1024) -> PreviewSource:
+    """Read the pyramid level used by ``warp_preview`` into memory.
+
+    This is the slow part of a preview for images on disk, so callers that preview the same image many times should
+    load it once and pass the result to ``warp_preview``.
+    """
+    level, factor = _select_level(data, max_side)
+    array = np.asarray(level.compute() if hasattr(level, "compute") else level)
+    if array.dtype.type not in _REMAP_DTYPES:
+        array = array.astype(np.float32)
+    return PreviewSource(array, factor, max_side)
+
+
 def warp_preview(
     transform: FiducialTransform, data: ty.Any, max_side: int = 1024, grid_step: int = 16
 ) -> tuple[np.ndarray, float]:
@@ -38,8 +59,8 @@ def warp_preview(
     transform
         Fixed-to-moving transform, as returned by ``fit_landmarks``.
     data
-        Moving image (YX or YXC), or a sequence of pyramid levels with the full resolution first (for example
-        napari multiscale data).
+        Moving image (YX or YXC), a sequence of pyramid levels with the full resolution first (for example
+        napari multiscale data), or a ``PreviewSource`` from ``load_preview_source``.
     max_side
         Longest side of the preview in pixels.
     grid_step
@@ -60,18 +81,16 @@ def warp_preview(
     mapped = transform.map_reference_points(np.column_stack((grid_x.ravel(), grid_y.ravel())))
     mapped = mapped.reshape(len(ys), len(xs), 2)
 
-    level, factor = _select_level(data, max_side)
+    source = data if isinstance(data, PreviewSource) else load_preview_source(data, max_side)
+    factor = source.factor
     yy, xx = np.mgrid[:out_h, :out_w]
     pixels = np.column_stack((yy.ravel(), xx.ravel()))
     # Convert full-resolution moving pixel centers to pixel centers of the selected level.
     map_x = (RegularGridInterpolator((ys, xs), mapped[..., 0])(pixels) + 0.5) / factor[1] - 0.5
     map_y = (RegularGridInterpolator((ys, xs), mapped[..., 1])(pixels) + 0.5) / factor[0] - 0.5
 
-    source = np.asarray(level.compute() if hasattr(level, "compute") else level)
-    if source.dtype.type not in _REMAP_DTYPES:
-        source = source.astype(np.float32)
     image = cv2.remap(
-        source,
+        source.array,
         map_x.reshape(out_h, out_w).astype(np.float32),
         map_y.reshape(out_h, out_w).astype(np.float32),
         cv2.INTER_LINEAR,

@@ -129,6 +129,22 @@ def get_random_image(array: list[np.ndarray]) -> list[np.ndarray]:
     return levels
 
 
+# compare view label -> qtextraplot comparison mode
+COMPARE_VIEWS: dict[str, str] = {
+    "Off": "none",
+    "Swipe": "swipe",
+    "Checkerboard": "checkerboard",
+    "Difference": "difference",
+}
+COMPARE_INFO: dict[str, str] = {
+    "none": "",
+    "swipe": "The transformed moving image is shown left of the line and the fixed image right of it.",
+    "checkerboard": "The transformed moving image and the fixed image alternate between squares.",
+    "difference": "<b>Black</b>: the images match. <b>Green</b>: the moving image is brighter. <b>Magenta</b>: the"
+    " fixed image is brighter. Works best with one gray or single-color channel per image.",
+}
+
+
 class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     """Image registration widget / plugin."""
 
@@ -142,6 +158,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
     _fiducials_dlg = None
     _transform_worker = None
+    _comparison: ty.Any = None
     _zooming = False
     _current_index = -1
 
@@ -426,6 +443,9 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             state=state,
         )
         connect(self._moving_widget.evt_view_type, self.on_change_view_type, state=state)
+        # the transformed and fixed layers are re-created when images or the transformation change
+        connect(self.view_fixed.viewer.layers.events.inserted, self._update_comparison, state=state)
+        connect(self.view_fixed.viewer.layers.events.removed, self._update_comparison, state=state)
         connect(self._moving_widget.dset_dlg.evt_iter_next, self.on_plot_temporary, state=state)
         connect(self._moving_widget.dset_dlg.evt_iter_remove, self.on_remove_temporary, state=state)
         connect(self._moving_widget.dset_dlg.evt_iter_add, self.on_add_temporary_to_viewer, state=state)
@@ -992,7 +1012,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             base_filename=filename,
             file_filter="OME-TIFF (*.ome.tiff);;",
         )
-        if not filename or Path(filename).exists():
+        if not filename:
             return
         # writing a full-resolution OME-TIFF can take minutes, so keep the UI responsive
         self.export_transformed_btn.setEnabled(False)
@@ -1002,6 +1022,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             as_uint8=self.CONFIG.as_uint8,
             tile_size=self.CONFIG.tile_size,
             transformer=warper,
+            # the save dialog has already asked whether to replace an existing file
+            overwrite=True,
             _start_thread=True,
             _connect={
                 "returned": partial(self._on_transform_moving_done, moving_key=moving_key),
@@ -1438,6 +1460,62 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             READER_CONFIG.show_transformed = not READER_CONFIG.show_transformed
             self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed
 
+    def on_set_compare(self, _value: ty.Any = None) -> None:
+        """Switch between the normal view and the swipe, checkerboard and difference views."""
+        mode = COMPARE_VIEWS[self.compare_choice.currentText()]
+        self._show_compare_controls(mode)
+        self._update_comparison()
+
+    def on_set_compare_value(self, value: int) -> None:
+        """Move the swipe line or change the number of checkerboard squares."""
+        comparison = self._comparison
+        if comparison is None or comparison.mode not in self._compare_values:
+            return
+        self._compare_values[comparison.mode] = value
+        self._apply_compare_value()
+
+    def _show_compare_controls(self, mode: str) -> None:
+        if mode in self._compare_values:
+            with hp.qt_signals_blocked(self.compare_slider):
+                self.compare_slider.setRange(*((0, 100) if mode == "swipe" else (2, 40)))
+                self.compare_slider.setValue(self._compare_values[mode])
+            self.compare_value_label.setText("Line position (%)" if mode == "swipe" else "Squares across")
+        self.compare_slider.setVisible(mode in self._compare_values)
+        self.compare_value_label.setVisible(mode in self._compare_values)
+        self.compare_info.setText(COMPARE_INFO[mode])
+        self.compare_info.setVisible(bool(COMPARE_INFO[mode]))
+
+    def _update_comparison(self, _event: ty.Any = None) -> None:
+        """Apply the compare view to the current fixed and transformed layers."""
+        mode = COMPARE_VIEWS[self.compare_choice.currentText()]
+        if self._comparison is None:
+            if mode == "none":
+                return
+            from qtextraplot.napari import LayerComparison
+
+            self._comparison = LayerComparison(self.view_fixed)
+        comparison = self._comparison
+        layers = self.view_fixed.layers
+        fixed = [layer for layer in self.fixed_image_layer or [] if layer in layers]
+        bottom = next((layer for layer in fixed if layer.visible), fixed[0] if fixed else None)
+        layers_ = (bottom, self.transformed_moving_image_layer)
+        if layers_ != comparison.layers:
+            comparison.set_layers(*layers_)
+        if mode != comparison.mode:
+            comparison.mode = mode
+        self._apply_compare_value()
+
+    def _apply_compare_value(self) -> None:
+        comparison = self._comparison
+        if comparison is None:
+            return
+        if comparison.mode == "swipe":
+            comparison.position = self._compare_values["swipe"] / 100
+        elif comparison.mode == "checkerboard" and comparison.layers[0] is not None:
+            # squares are sized in world units so they stay on the same part of the tissue while panning
+            extent = comparison.layers[0].extent.world
+            comparison.tile_size = max(float((extent[1] - extent[0]).max()), 1.0) / self._compare_values["checkerboard"]
+
     def on_toggle_flicker(self) -> None:
         """Start or stop blinking the transformed moving image, which makes misalignment easy to spot."""
         timer: QTimer | None = getattr(self, "_flicker_timer", None)
@@ -1698,6 +1776,18 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         )
         hidden_settings.addRow(self.export_transformed_btn)
 
+        self.compare_choice = hp.make_combobox(
+            side_widget,
+            list(COMPARE_VIEWS),
+            tooltip="Compare the fixed image with the transformed moving image in the fixed view.",
+            func=self.on_set_compare,
+        )
+        self.compare_value_label = hp.make_label(side_widget, "Position")
+        self.compare_slider = hp.make_slider_with_text(side_widget, 0, 100, value=50, func=self.on_set_compare_value)
+        self.compare_info = hp.make_label(side_widget, "", wrap=True)
+        self._compare_values = {"swipe": 50, "checkerboard": 8}
+        self._show_compare_controls("none")
+
         side_layout = hp.make_form_layout(parent=side_widget)
         side_layout.addRow(self.import_project_btn)
         side_layout.addRow(hp.make_h_line_with_text("or"))
@@ -1713,8 +1803,12 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         side_layout.addRow(hp.make_btn(side_widget, "Compute transformation", func=self.on_run))
         side_layout.addRow(hp.make_h_layout(self.close_btn, self.export_project_btn, stretch_id=(1,), spacing=2))
         side_layout.addRow(hidden_settings)
+        side_layout.addRow(hp.make_h_line_with_text("Compare"))
+        side_layout.addRow(hp.make_label(side_widget, "View"), self.compare_choice)
+        side_layout.addRow(self.compare_value_label, self.compare_slider)
+        side_layout.addRow(self.compare_info)
         side_layout.addRow(hp.make_h_line_with_text("About transformation"))
-        side_layout.addRow(hp.make_label(self, "Fitting error - root-sum-square"), self.transform_error)
+        side_layout.addRow(hp.make_label(self, "Fitting error"), self.transform_error)
         side_layout.addRow(self.transform_info)
         side_layout.addRow(hp.make_spacer_widget())
 

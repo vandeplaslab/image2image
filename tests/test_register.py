@@ -388,6 +388,36 @@ def test_deleting_table_rows_is_one_undo_step(qtbot) -> None:
     assert len(plugin.fixed_points_layer.data) == len(plugin.moving_points_layer.data) == 2
 
 
+def test_compare_views_follow_fixed_and_transformed_layers(qtbot) -> None:
+    """The compare views use the fixed and transformed layers, also after the transformed layer is re-created."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    fixed = plugin.view_fixed.viewer.add_image(np.zeros((40, 60), np.float32), name="fixed")
+    plugin.fixed_image_layer = [fixed]
+    transformed = plugin.view_fixed.viewer.add_image(np.ones((40, 60), np.float32), name="Transformed")
+
+    plugin.compare_choice.setCurrentText("Checkerboard")
+    comparison = plugin._comparison
+    assert comparison.mode == "checkerboard"
+    assert comparison.layers == (fixed, transformed)
+    assert comparison.tile_size == pytest.approx(59 / 8)  # napari measures the extent between pixel centers
+    assert "alternate" in plugin.compare_info.text()
+
+    plugin.compare_choice.setCurrentText("Swipe")
+    plugin.compare_slider.setValue(30)
+    assert comparison.position == pytest.approx(0.3)
+
+    plugin.view_fixed.viewer.layers.remove(transformed)
+    replacement = plugin.view_fixed.viewer.add_image(np.ones((40, 60), np.float32), name="Transformed")
+    assert comparison.layers == (fixed, replacement)
+    assert comparison.mode == "swipe"
+
+    plugin.compare_choice.setCurrentText("Off")
+    assert comparison.mode == "none"
+    assert not plugin.compare_slider.isVisible()
+
+
 def test_close_during_export_asks_first(qtbot, monkeypatch: MonkeyPatch) -> None:
     """Closing while an image is exported asks before leaving a partial file behind."""
     window = ImageRegistrationWindow(None)

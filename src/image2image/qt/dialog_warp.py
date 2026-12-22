@@ -10,6 +10,7 @@ from __future__ import annotations
 import typing as ty
 from contextlib import suppress
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +31,8 @@ from image2image.utils.utilities import PIXEL_UNITS, get_colormap
 
 if ty.TYPE_CHECKING:
     from image2image_reg.workflows.fiducial import FiducialTransform, LandmarkFit
+
+    from image2image.utils.warp_preview import PreviewSource
 
 TRANSFORM_SUFFIX = ".transform.json"
 LANDMARKS_SUFFIX = ".landmarks.csv"
@@ -98,6 +101,18 @@ def has_nonlinear(transform: FiducialTransform | None) -> bool:
     return transform is not None and (transform.tps is not None or transform.spline is not None)
 
 
+def _compute_warp_preview(
+    transform: FiducialTransform, data: ty.Any, source: PreviewSource | None
+) -> tuple[np.ndarray, float, PreviewSource]:
+    """Warp the preview, reading the moving image level only when no cached source is given."""
+    from image2image.utils.warp_preview import load_preview_source, warp_preview
+
+    if source is None:
+        source = load_preview_source(data)
+    image, scale = warp_preview(transform, source)
+    return image, scale, source
+
+
 class LandmarkTableDialog(FiducialsDialog):
     """Fiducials table with the residual of each landmark pair."""
 
@@ -128,6 +143,13 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
     _raster_preview: bool = False
     _preview_scale: float = 1.0
     _worker: ty.Any = None
+    # raster preview: one warp runs at a time and only the newest request waits for it
+    _preview_worker: ty.Any = None
+    _preview_pending: tuple[FiducialTransform, Image] | None = None
+    # moving layer data the cached preview source was read from, and the source itself
+    _preview_source: tuple[ty.Any, PreviewSource] | None = None
+    _preview_layer: Image | None = None
+    _preview_closed: bool = False
     WARP_CONFIG: WarpConfig
 
     # noinspection PyAttributeOutsideInit
@@ -571,6 +593,7 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
         """Show the moving image in the fixed view, warped when a nonlinear model is fitted."""
         transform = self.landmark_fit.transform if self.landmark_fit is not None else None
         if not has_nonlinear(transform):
+            self._preview_pending = None
             if self._raster_preview:
                 self._remove_transformed_layer()
                 self._raster_preview = False
@@ -578,36 +601,82 @@ class LandmarkWarpPlugin(ImageRegistrationPlugin):
             self._update_preview_info()
             return
 
-        from image2image.utils.warp_preview import warp_preview
-
         layer = self._get_moving_image_layer(name)
-        if layer is None:
+        if layer is not None:
+            self._request_preview(transform, layer)  # type: ignore[arg-type]
+
+    def _request_preview(self, transform: FiducialTransform, layer: Image) -> None:
+        """Warp the preview in a worker so dragging landmarks keeps the window responsive."""
+        if self._preview_worker is not None:
+            self._preview_pending = (transform, layer)
             return
-        try:
-            image, scale = warp_preview(transform, layer.data)  # type: ignore[arg-type]
-        except (ValueError, RuntimeError, MemoryError) as error:
-            logger.warning(f"Failed to compute warp preview: {error}")
-            return
-        self._remove_transformed_layer()
-        kws: dict[str, ty.Any] = {"rgb": layer.rgb}
-        if not layer.rgb:
-            kws["colormap"] = get_colormap(0, self.view_fixed.layers, layer.colormap)
-            kws["contrast_limits"] = layer.contrast_limits
-        self.view_fixed.viewer.add_image(
-            image,
-            name="Transformed",
-            blending="translucent",
-            opacity=self.CONFIG.opacity_moving / 100,
-            scale=(scale, scale),
-            units=PIXEL_UNITS,
-            **kws,
+        data = layer.data
+        source = self._preview_source[1] if self._preview_source and self._preview_source[0] is data else None
+        self._preview_worker = create_worker(
+            _compute_warp_preview,
+            transform,
+            data,
+            source,
+            _start_thread=True,
+            _connect={
+                "returned": partial(self._on_preview_ready, layer=layer, data=data),
+                "errored": self._on_preview_error,
+                "finished": self._on_preview_finished,
+            },
         )
+
+    def _on_preview_ready(self, result: tuple[np.ndarray, float, PreviewSource], layer: Image, data: ty.Any) -> None:
+        if self._preview_closed:
+            return  # the window was closed while warping
+        image, scale, source = result
+        self._preview_source = (data, source)
+        if not has_nonlinear(self.landmark_fit.transform if self.landmark_fit is not None else None):
+            return  # switched to a linear model or cleared while warping
+        existing = self.transformed_moving_image_layer
+        if self._raster_preview and existing is not None and self._preview_layer is layer:
+            # update in place instead of re-adding the layer on every landmark edit
+            existing.data = image
+            existing.scale = (scale, scale)
+        else:
+            self._remove_transformed_layer()
+            kws: dict[str, ty.Any] = {"rgb": layer.rgb}
+            if not layer.rgb:
+                kws["colormap"] = get_colormap(0, self.view_fixed.layers, layer.colormap)
+                kws["contrast_limits"] = layer.contrast_limits
+            self.view_fixed.viewer.add_image(
+                image,
+                name="Transformed",
+                blending="translucent",
+                opacity=self.CONFIG.opacity_moving / 100,
+                scale=(scale, scale),
+                units=PIXEL_UNITS,
+                **kws,
+            )
+            self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed  # type: ignore[union-attr]
+            self._move_layer(self.view_fixed, self.transformed_moving_image_layer, -1, False)
+            self._select_point_layer("fixed")
+        self._preview_layer = layer
         self._raster_preview = True
         self._preview_scale = scale
-        self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed  # type: ignore[union-attr]
-        self._move_layer(self.view_fixed, self.transformed_moving_image_layer, -1, False)
-        self._select_point_layer("fixed")
         self._update_preview_info()
+
+    @staticmethod
+    def _on_preview_error(error: Exception) -> None:
+        logger.warning(f"Failed to compute warp preview: {error}")
+
+    def _on_preview_finished(self) -> None:
+        self._preview_worker = None
+        if self._preview_pending is not None and not self._preview_closed:
+            pending, self._preview_pending = self._preview_pending, None
+            self._request_preview(*pending)
+
+    def close(self, force: bool = False) -> bool:
+        """Close the window and ignore a preview that is still being computed."""
+        closed = super().close(force)
+        if closed:
+            self._preview_closed = True
+            self._preview_pending = None
+        return closed
 
     def _set_landmarks(self, fixed_xy: np.ndarray, moving_xy: np.ndarray) -> None:
         """Replace landmarks with XY pixel pairs; moving points are in raw moving image pixels."""
