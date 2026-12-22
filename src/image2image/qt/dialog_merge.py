@@ -242,6 +242,7 @@ class ImageMergeWindow(NoViewerMixin):
                 overwrite=self.CONFIG.overwrite,
                 _start_thread=True,
                 _connect={
+                    "returned": self._on_export_returned,
                     "finished": self._on_export_finished,
                     "errored": self._on_export_error,
                 },
@@ -258,9 +259,19 @@ class ImageMergeWindow(NoViewerMixin):
     @ensure_main_thread()  # type: ignore[misc]
     def _on_export_error(self, exc: Exception) -> None:
         """Failed exporting of the CSV."""
+        from image2image.qt._notify import notify_job_done
+
         self.on_toggle_export_btn(force=True)
         log_exception_or_error(exc)
         self.worker = None
+        notify_job_done(self, "Merge failed", str(exc), error=True)
+
+    @ensure_main_thread()  # type: ignore[misc]
+    def _on_export_returned(self, *_args: ty.Any) -> None:
+        """Tell the user the export finished, in case they are working in another window."""
+        from image2image.qt._notify import notify_job_done
+
+        notify_job_done(self, "Merge finished", "The images were saved to the output folder.")
 
     @ensure_main_thread()
     def _on_export_finished(self):

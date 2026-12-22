@@ -22,6 +22,7 @@ from image2image.enums import ALLOWED_VALIS_FORMATS, ELASTIX_PROJECT_SUFFIX, ELA
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
+from image2image.utils.recent import add_recent
 from image2image.utils.utilities import get_i2reg_path, pad_str
 from image2image.utils.valis import guess_preprocessing
 
@@ -465,6 +466,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
                     if not self._close_images_before_loading_project():
                         return
                     self._registration_model = project
+                    add_recent(project.project_dir, "valis", "project")
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
                     _set_choice(self.feature_choice, project.feature_detector)
@@ -591,6 +593,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         ):
             return None
         path = self.registration_model.save()
+        add_recent(self.registration_model.project_dir, "valis", "project")
         logger.trace(f"Saved project to {self.registration_model.project_dir}")
         return path
 

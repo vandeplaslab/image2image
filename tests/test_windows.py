@@ -20,6 +20,13 @@ from image2image.qt.dialog_viewer import ImageViewerWindow
 from image2image.qt.launcher import Launcher
 
 
+def _assert_unique_menu_shortcuts(window) -> None:
+    """Check that the window has menu shortcuts and that no two actions share one."""
+    keys = [key for key, _ in window.menu_shortcuts()]
+    assert keys, "Expected at least one menu shortcut."
+    assert len(keys) == len(set(keys)), f"Duplicate shortcuts: {sorted(k for k in set(keys) if keys.count(k) > 1)}"
+
+
 def test_window_launcher(qtbot) -> None:
     """Test Launcher."""
     window = Launcher(None)
@@ -31,6 +38,7 @@ def test_window_window(qtbot) -> None:
     """Test ImageViewerWindow."""
     window = ImageViewerWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageViewerWindow), "Window is not an instance of ImageViewerWindow."
 
 
@@ -38,6 +46,7 @@ def test_window_crop(qtbot) -> None:
     """Test ImageCropWindow."""
     window = ImageCropWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageCropWindow), "Window is not an instance of ImageCropWindow."
 
 
@@ -45,6 +54,7 @@ def test_window_register(qtbot) -> None:
     """Test ImageRegistrationWindow."""
     window = ImageRegistrationWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert "Fiducials App" in window.windowTitle()
 
 
@@ -67,6 +77,7 @@ def test_window_elastix(qtbot) -> None:
     """Test ImageElastixWindow."""
     window = ImageElastixWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageElastixWindow), "Window is not an instance of ImageElastixWindow."
 
 
@@ -127,6 +138,7 @@ def test_window_valis(qtbot) -> None:
     """Test ImageValisWindow."""
     window = ImageValisWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageValisWindow), "Window is not an instance of ImageValisWindow."
 
 
@@ -134,6 +146,7 @@ def test_window_runner(qtbot) -> None:
     """Test ImageRunnerWindow."""
     window = ImageRunnerWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageRunnerWindow), "Window is not an instance of ImageRunnerWindow."
 
 
@@ -142,6 +155,7 @@ def test_window_elastix3d(qtbot) -> None:
     """Test ImageElastix3dWindow."""
     window = ImageElastix3dWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageElastix3dWindow), "Window is not an instance of ImageElastix3dWindow."
 
 
@@ -149,6 +163,7 @@ def test_window_merge(qtbot) -> None:
     """Test ImageMergeWindow."""
     window = ImageMergeWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageMergeWindow), "Window is not an instance of ImageMergeWindow."
 
 
@@ -156,6 +171,7 @@ def test_window_fusion(qtbot) -> None:
     """Test ImageFusionWindow."""
     window = ImageFusionWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageFusionWindow), "Window is not an instance of ImageFusionWindow."
 
 
@@ -163,4 +179,5 @@ def test_window_convert(qtbot) -> None:
     """Test ImageConvertWindow."""
     window = ImageConvertWindow(None)
     qtbot.addWidget(window)
+    _assert_unique_menu_shortcuts(window)
     assert isinstance(window, ImageConvertWindow), "Window is not an instance of ImageConvertWindow."

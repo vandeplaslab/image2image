@@ -42,6 +42,22 @@ AvailableTools = ty.Literal[
 ]
 
 
+# set by the launcher on the processes it starts, so it can tell when the new window is on screen
+READY_FILE_ENV = "IMAGE2IMAGE_READY_FILE"
+
+
+def _signal_launcher_ready() -> None:
+    """Create the file the launcher waits for, then drop the variable so this app's own children do not reuse it."""
+    from pathlib import Path
+
+    ready_file = os.environ.pop(READY_FILE_ENV, None)
+    if ready_file:
+        try:
+            Path(ready_file).touch()
+        except OSError as exc:
+            logger.warning(f"Could not signal the launcher: {exc}")
+
+
 def setup_logger(
     level: int = 10,
     no_color: bool = False,
@@ -83,6 +99,10 @@ def run(
     """Execute command."""
     if tool in ("registration", "fiducials"):
         tool = "register"
+
+    from image2image.config import STATE
+
+    STATE.tool = str(tool)
 
     # disable some annoying warnings from napari
     import warnings
@@ -345,8 +365,14 @@ def run(
         os.environ["IMAGE2IMAGE_DEV_MODE"] = "1" if dev else "0"
         time_dev = timer(since_last=True)
 
+        # tools that have no `image_path` argument of their own can still open files (e.g. from the recent list)
+        image_path = kwargs.get("image_path")
+        if image_path and tool in ("crop", "convert", "merge", "fusion") and hasattr(dlg, "open_paths"):
+            dlg.open_paths(list(image_path))
+
         # show dialog
         dlg.show()
+        _signal_launcher_ready()
         time_show = timer(since_last=True)
         with _maybe_allow_interrupt(app):
             logger.trace(

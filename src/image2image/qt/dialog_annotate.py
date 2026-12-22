@@ -468,7 +468,7 @@ class ImageAnnotationWindow(Window):
         self._make_statusbar()
         self._make_icon()
         menubar = QMenuBar(self)
-        for menu in (self._make_apps_menu(), self._make_help_menu()):
+        for menu in (self._make_apps_menu(), self._make_tools_menu(), self._make_help_menu()):
             menubar.addAction(menu.menuAction())
         self.setMenuBar(menubar)
         self.render_timer = QTimer(self)
@@ -504,6 +504,29 @@ class ImageAnnotationWindow(Window):
         self.statusbar.insertPermanentWidget(2, self.cancel_btn)
         self.statusbar.addWidget(self.status, 1)
         self.statusbar.addWidget(self.tool_hint, 1)
+
+    def on_show_shortcuts(self) -> None:
+        """Show the menu shortcuts together with the annotation keys."""
+        from image2image.qt._dialogs._shortcuts import ShortcutsDialog
+
+        keys = [
+            ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo the last edit."),
+            ("Escape, Backspace, Delete", "Clear the current drawing."),
+            ("Enter", "Apply the current drawing."),
+            ("P, F, B, W", "Polygon, freehand, brush or wand tool."),
+            ("I, V", "Interact (pan and select)."),
+            ("+, -", "Positive or negative AI prompt point."),
+            ("R", "AI prompt box (on the Review tab: reject the proposal)."),
+            ("M", "Merge the selected objects (on the Review tab: merge proposals)."),
+            ("A, E", "On the Review tab: accept or refine the proposal."),
+            *self.menu_shortcuts(),
+        ]
+        dlg = ShortcutsDialog(self)
+        dlg.set_shortcuts(
+            "<br><b>F1</b> - Open documentation in the browser.<br>"
+            + "".join(f"<br><b>{key}</b> - {text}" for key, text in keys)
+        )
+        dlg.show()
 
     def _auto_add_changed(self, enabled: bool) -> None:
         self.CONFIG.update(auto_add_polygons=bool(enabled))

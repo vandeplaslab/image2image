@@ -2039,3 +2039,17 @@ def test_image_drop_creates_project_or_cancels(qtbot: QtBot, monkeypatch: pytest
     assert event.isAccepted()
     qtbot.waitUntil(lambda: not window._threads and window.slides.count() == 1, timeout=30000)
     assert Path(window.store.slides()[0].path) == path
+
+
+def test_shortcuts_dialog_lists_tool_keys_and_menus(editor: ImageAnnotationWindow, monkeypatch) -> None:
+    """Test that the shortcuts dialog lists the annotation keys and the menu shortcuts."""
+    from image2image.qt._dialogs._shortcuts import ShortcutsDialog
+
+    shown: list[str] = []
+    monkeypatch.setattr(ShortcutsDialog, "show", lambda self: shown.append(self.shortcuts_label.label.text()))
+    editor.on_show_shortcuts()
+    assert shown
+    assert "Polygon" in shown[0]
+    assert "Show shortcuts" in shown[0]
+    keys = [key for key, _ in editor.menu_shortcuts()]
+    assert len(keys) == len(set(keys))

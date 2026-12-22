@@ -24,10 +24,10 @@ from qtextra.utils.utilities import connect
 from qtextra.widgets.qt_label_icon import QtPulsingAttentionLabel
 from qtextra.widgets.qt_toolbar_mini import QtMiniToolbar
 from qtextraplot._napari.image.wrapper import NapariImageView
-from qtpy.QtCore import Qt, Signal  # type: ignore[attr-defined]
+from qtpy.QtCore import Qt, QTimer, Signal  # type: ignore[attr-defined]
 from qtpy.QtGui import QKeyEvent
 from qtpy.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QMenuBar, QSizePolicy, QSplitter, QVBoxLayout, QWidget
-from superqt.utils import ensure_main_thread, qdebounced
+from superqt.utils import create_worker, ensure_main_thread, qdebounced
 
 import image2image.constants as C
 from image2image import __version__
@@ -38,11 +38,14 @@ from image2image.models.transformation import Transformation
 from image2image.qt._dialog_base import BasePluginMixin, Window
 from image2image.qt._dialogs._select import FixedWidget, MovingWidget
 from image2image.qt.event_loop import add_quit_action
+from image2image.utils.points_history import PointsHistory, PointsState
+from image2image.utils.recent import add_recent
 from image2image.utils.utilities import (
     PIXEL_UNITS,
     _get_text_data,
     _get_text_format,
     ensure_extension,
+    get_cached_contrast_limits,
     get_colormap,
     get_simple_contrast_limits,
     init_points_layer,
@@ -60,6 +63,7 @@ FIXED_TMP_ZOOM = "Temporary fixed (zoom)"
 MOVING_POINTS = "Moving (points)"
 MOVING_TMP_POINTS = "Temporary moving (points)"
 MOVING_TMP_ZOOM = "Temporary moving (zoom)"
+AUTOSAVE_INTERVAL_MS = 60_000
 
 
 def has_any_points(*layers: Points) -> bool:
@@ -73,43 +77,56 @@ def _is_changing_points_data_event(event: ty.Any) -> bool:
 
 
 def get_error_state(n_fixed: int, transform_model: Transformation) -> tuple[str, str]:
-    """Retrieve error state based on the transformation model."""
+    """Retrieve the error label (mean and max landmark error in um, plus the worst point) and its style."""
     error_label = "<need more points>"
     error_style = "reg_error"
     if n_fixed > 4:
-        error = transform_model.error()
+        errors = transform_model.residuals()
+        mean = float(errors.mean())
+        worst = int(np.argmax(errors))
+        error_label = f"mean {mean:.2f}, max {errors[worst]:.2f} um (#{worst + 1})"
         if transform_model.moving_model:
             # success error is half of the spatial resolution
             success_error = transform_model.moving_model.min_resolution * 0.5
             # acceptable error is 2/3 of the spatial resolution
             acceptable_error = transform_model.moving_model.min_resolution * 0.67
-            error_label = f"{error:.2f}"
-            error_style = "reg_error"
-            if error < 0.01:
+            if mean < 0.01:
                 error_label += " (unlikely)"
-                error_style = "reg_error"
-            elif error < success_error:
+            elif mean < success_error:
                 error_label += " (very good)"
                 error_style = "reg_success"
-            elif error < acceptable_error:
+            elif mean < acceptable_error:
                 error_label += " (decent)"
                 error_style = "reg_warning"
     return error_label, error_style
 
 
-def get_random_image(array: list[np.ndarray]) -> list[np.ndarray]:
-    """Retrieve random image."""
-    array_ = array[0]
-    nan_mask = np.isnan(array_)
-    fill_value = np.nan
-    if not np.any(nan_mask):
-        nan_mask = array_ == 0
-    array_ = np.random.default_rng().integers(128, 255, array_.shape)
-    if np.any(nan_mask):
-        array_ = array_.astype(np.float32) / 255
-        array_[nan_mask] = fill_value
+def _randomize_block(block: np.ndarray, block_info: dict | None = None) -> np.ndarray:
+    """Replace a block with random values in [0.5, 1), keeping background (NaN, else zero) pixels as NaN.
 
-    return [array_]
+    The generator is seeded with the block location so a tile looks the same every time it is redrawn.
+    """
+    mask = np.isnan(block) if np.issubdtype(block.dtype, np.floating) else np.zeros(block.shape, dtype=bool)
+    if not mask.any():
+        mask = block == 0
+    seed = [start for start, _ in block_info[0]["array-location"]] if block_info else None
+    random = np.random.default_rng(seed).integers(128, 255, block.shape).astype(np.float32) / 255
+    random[mask] = np.nan
+    return random
+
+
+def get_random_image(array: list[np.ndarray]) -> list[np.ndarray]:
+    """Return a lazy random-noise version of every pyramid level of `array`.
+
+    Each level is computed per tile only when napari displays it, so no full-resolution array is created up front.
+    """
+    import dask.array as da
+
+    levels = []
+    for level in array:
+        level_ = level if isinstance(level, da.Array) else da.from_array(level, chunks=1024)
+        levels.append(level_.map_blocks(_randomize_block, dtype=np.float32))
+    return levels
 
 
 class ImageRegistrationPlugin(QWidget, BasePluginMixin):
@@ -124,6 +141,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     is_predicting: bool = False
 
     _fiducials_dlg = None
+    _transform_worker = None
     _zooming = False
     _current_index = -1
 
@@ -145,9 +163,112 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             fixed_points=self.fixed_points_layer.data,
             moving_points=self.moving_points_layer.data,
         )
+        self._history = PointsHistory()
+        self._history.reset(self._points_state())
+        self._restoring_points = False
+        self._setup_autosave()
         if self.CONFIG.first_time:
             hp.call_later(self, self.on_show_tutorial, 10_000)
         self.setup_events()
+
+    def _setup_autosave(self) -> None:
+        """Autosave the images and fiducials every minute so they can be restored after a crash."""
+        from image2image.qt._register._recovery import RecoverySession
+
+        self._recovery: RecoverySession | None = None
+        self._autosave_dirty = False
+        if self.APP_NAME != "register":
+            return
+        try:
+            self._recovery = RecoverySession(self.APP_NAME)
+        except OSError as exc:
+            logger.warning(f"Autosave is disabled: {exc}")
+            return
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(AUTOSAVE_INTERVAL_MS)
+        self._autosave_timer.timeout.connect(self.on_autosave)
+        self._autosave_timer.start()
+
+    def on_autosave(self) -> None:
+        """Write the current images and fiducials to the autosave file if they changed since the last write."""
+        if self._recovery is None or not self._autosave_dirty or not self.transform_model.is_valid():
+            return
+        moving_key = self._moving_widget.dataset_choice.currentText()
+        if not moving_key:
+            return
+        try:
+            self.transform_model.to_file(self._recovery.path, moving_key=moving_key)
+        except Exception as exc:  # noqa: BLE001 - autosave must never interrupt the user
+            logger.debug(f"Autosave failed: {exc}")
+            return
+        self._autosave_dirty = False
+        logger.trace(f"Autosaved fiducials to '{self._recovery.path}'.")
+
+    def on_offer_recovery(self) -> None:
+        """Offer to restore the work autosaved by a session that closed unexpectedly."""
+        from datetime import datetime
+
+        from image2image.qt._register._recovery import find_orphaned
+
+        orphans = find_orphaned(self.APP_NAME)
+        if not orphans:
+            return
+        newest, *older = orphans
+        for path in older:
+            path.unlink(missing_ok=True)
+        when = datetime.fromtimestamp(newest.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        if hp.confirm(
+            self,
+            f"The Fiducials app closed unexpectedly (last autosave: {when}).<br><br>"
+            "Do you want to restore the images and fiducials from that session?",
+            "Restore previous session?",
+        ):
+            self._on_load_from_project(newest, recovered=True)
+        newest.unlink(missing_ok=True)
+
+    def _points_state(self) -> PointsState:
+        return (
+            np.asarray(self.fixed_points_layer.data, dtype=float),
+            np.asarray(self.moving_points_layer.data, dtype=float),
+        )
+
+    def _on_points_changed(self, evt: ty.Any = None) -> None:
+        """Remember each finished edit of the fiducials, for undo and autosave."""
+        if _is_changing_points_data_event(evt) or self._restoring_points or not hasattr(self, "_history"):
+            return
+        if self._history.record(self._points_state()):
+            self._autosave_dirty = True
+
+    @contextmanager
+    def points_edit(self) -> ty.Iterator[None]:
+        """Group several changes to the fiducials into one undo step."""
+        self._restoring_points = True
+        try:
+            yield
+        finally:
+            self._restoring_points = False
+        self._on_points_changed()
+
+    def on_undo(self) -> None:
+        """Undo the last change to the fiducials."""
+        self._restore_points(self._history.undo(), "Nothing to undo.")
+
+    def on_redo(self) -> None:
+        """Redo the last undone change to the fiducials."""
+        self._restore_points(self._history.redo(), "Nothing to redo.")
+
+    def _restore_points(self, state: PointsState | None, message: str) -> None:
+        if state is None:
+            hp.toast(self, "Fiducials", message, position="top_right")
+            return
+        self._restoring_points = True
+        try:
+            self._update_layer_points(self.fixed_points_layer, state[0])
+            self._update_layer_points(self.moving_points_layer, state[1])
+        finally:
+            self._restoring_points = False
+        self._autosave_dirty = True
+        self.on_run()
 
     @staticmethod
     def _setup_config() -> None:
@@ -184,6 +305,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         layer = event.value
         try:
             connect(layer.events.data, self.on_run, state=False)
+            connect(layer.events.data, self._on_points_changed, state=False)
             connect(layer.events.add_point, partial(self.on_predict, which), state=False)
         except AttributeError:
             pass
@@ -206,6 +328,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
             init_points_layer(layer, visual, snap=False)
             connect(layer.events.data, self.on_run, state=True)
+            connect(layer.events.data, self._on_points_changed, state=True)
             connect(layer.events.add_point, partial(self.on_predict, "fixed"), state=True)
         return self.view_fixed.layers[FIXED_POINTS]
 
@@ -244,6 +367,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             visual = self.view_moving.widget.canvas.layer_to_visual[layer]
             init_points_layer(layer, visual, True)
             connect(layer.events.data, self.on_run, state=True)
+            connect(layer.events.data, self._on_points_changed, state=True)
             connect(layer.events.add_point, partial(self.on_predict, "moving"), state=True)
         return self.view_moving.layers[MOVING_POINTS]
 
@@ -462,28 +586,38 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         if channel_list is None:
             channel_list = wrapper.channel_names()
 
+        view_type = str(READER_CONFIG.view_type)
         moving_image_layer = []
-        for index, (name, array, _) in enumerate(wrapper.channel_image_for_channel_names_iter(channel_list)):
+        for index, (name, array, reader) in enumerate(wrapper.channel_image_for_channel_names_iter(channel_list)):
             initial_affine = (
                 self.transform_model.moving_initial_affine
                 if self.transform_model.moving_initial_affine is not None
                 else np.eye(3)
             )
+            existing = self.view_moving.layers[name] if name in self.view_moving.layers else None  # noqa: SIM401
+            # the layer already shows this view type, so only refresh state that may have changed
+            if existing is not None and existing.metadata.get("view_type") == view_type:
+                existing.affine = initial_affine
+                existing.visible = existing.visible or name in channel_list
+                moving_image_layer.append(existing)
+                continue
             if not is_overlay:
                 array = get_random_image(array)
             logger.trace(f"Adding '{name}' to moving view...")
             with MeasureTimer() as timer:
                 colormap = get_colormap(index, self.view_moving.layers) if is_overlay else "turbo"
                 is_visible = True if (is_overlay and index == 0) else (not is_overlay)
-                if name in self.view_moving.layers:
-                    is_visible = self.view_moving.layers[name].visible
-                    colormap = self.view_moving.layers[name].colormap if is_overlay else "turbo"
+                if existing is not None:
+                    is_visible = existing.visible
+                    colormap = existing.colormap if is_overlay else "turbo"
                     del self.view_moving.layers[name]
                 if is_overlay and ((hasattr(colormap, "name") and colormap.name == "turbo") or colormap == "turbo"):
                     colormap = get_colormap(index, self.view_moving.layers)
                 contrast_limits, contrast_limits_range = None, None
                 if is_overlay:
-                    contrast_limits, contrast_limits_range = get_simple_contrast_limits(array)
+                    contrast_limits, contrast_limits_range = get_cached_contrast_limits(
+                        (str(getattr(reader, "path", "")), name), array, simple=True
+                    )
                 moving_image_layer.append(
                     self.view_moving.viewer.add_image(
                         array,
@@ -495,6 +629,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
                         contrast_limits=contrast_limits,
                         scale=(1, 1),
                         units=PIXEL_UNITS,
+                        metadata={"view_type": view_type},
                     )
                 )
             if contrast_limits_range:
@@ -811,6 +946,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             path = ensure_extension(path, "i2r")
             self.CONFIG.update(output_dir=str(path.parent))
             transform_model.to_file(path, moving_key=moving_key)
+            add_recent(path, "register", "project")
             hp.long_toast(
                 self,
                 "Exported transformation",
@@ -858,13 +994,42 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         )
         if not filename or Path(filename).exists():
             return
-        filename = reader.to_ome_tiff(
+        # writing a full-resolution OME-TIFF can take minutes, so keep the UI responsive
+        self.export_transformed_btn.setEnabled(False)
+        self._transform_worker = create_worker(
+            reader.to_ome_tiff,
             filename,
             as_uint8=self.CONFIG.as_uint8,
             tile_size=self.CONFIG.tile_size,
             transformer=warper,
+            _start_thread=True,
+            _connect={
+                "returned": partial(self._on_transform_moving_done, moving_key=moving_key),
+                "errored": self._on_transform_moving_error,
+                "finished": self._on_transform_moving_finished,
+            },
         )
+        hp.toast(self, "Exporting image", f"Exporting '{moving_key}' to OME-TIFF in the background...", icon="info")
+
+    @ensure_main_thread
+    def _on_transform_moving_done(self, filename: str, moving_key: str) -> None:
+        from image2image.qt._notify import notify_job_done
+
         hp.toast(self, "Image saved", f"Saved image {hp.hyper(filename, moving_key)} as OME-TIFF.", icon="info")
+        notify_job_done(self, "Image saved", f"Saved '{moving_key}' as OME-TIFF.")
+
+    @ensure_main_thread
+    def _on_transform_moving_error(self, exc: Exception) -> None:
+        from image2image.qt._notify import notify_job_done
+
+        logger.exception(exc)
+        hp.toast(self, "Export failed", f"Failed to export transformed image: {exc}", icon="error")
+        notify_job_done(self, "Export failed", f"Failed to export transformed image: {exc}", error=True)
+
+    @ensure_main_thread
+    def _on_transform_moving_finished(self) -> None:
+        self.export_transformed_btn.setEnabled(True)
+        self._transform_worker = None
 
     def _get_currently_visible_moving_datasets(self) -> list[str]:
         """Get currently visible datasets from the moving view."""
@@ -886,7 +1051,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         )
         self._on_load_from_project(path_)
 
-    def _on_load_from_project(self, path_: str | Path) -> None:
+    def _on_load_from_project(self, path_: str | Path, recovered: bool = False) -> None:
         if path_:
             from image2image.models.transformation import load_transform_from_file
             from image2image.models.utilities import _remove_missing_from_dict
@@ -895,7 +1060,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
 
             # load transformation
             path = Path(path_)
-            self.CONFIG.update(output_dir=str(path.parent), last_dir=str(path.parent))
+            if not recovered:
+                self.CONFIG.update(output_dir=str(path.parent), last_dir=str(path.parent))
 
             # get info on which settings should be imported
             dlg = ImportSelectDialog(self)
@@ -971,8 +1137,12 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
                     self.fiducials_dlg.on_load()  # update table
                     if moving_points is not None and fixed_points is not None:
                         self.on_run()
+                # loading starts a new undo history
+                self._history.reset(self._points_state())
                 # force update of the text
                 self.on_update_text(block=False)
+                if not recovered:
+                    add_recent(path, "register", "project")
 
     @property
     def fiducials_dlg(self) -> FiducialsDialog:
@@ -1162,6 +1332,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
                 return
 
             self._update_layer_points(predict_for_layer, transformed_data)
+            # the predicted point belongs to the edit that triggered it, so undo removes both
+            self._history.record(self._points_state(), merge=True)
             self.evt_predicted.emit()  # noqa
             with self.fixed_points_layer.events.data.blocker(), self.moving_points_layer.events.data.blocker():
                 self._on_run()
@@ -1265,6 +1437,32 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         if self.transformed_moving_image_layer:
             READER_CONFIG.show_transformed = not READER_CONFIG.show_transformed
             self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed
+
+    def on_toggle_flicker(self) -> None:
+        """Start or stop blinking the transformed moving image, which makes misalignment easy to spot."""
+        timer: QTimer | None = getattr(self, "_flicker_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+            if self.transformed_moving_image_layer:
+                self.transformed_moving_image_layer.visible = READER_CONFIG.show_transformed
+            hp.toast(self, "Flicker", "Stopped flicker comparison.", position="top_right")
+            return
+        if not self.transformed_moving_image_layer:
+            hp.toast(self, "Flicker", "Compute a transformation first.", icon="warning", position="top_right")
+            return
+        if timer is None:
+            timer = self._flicker_timer = QTimer(self)
+            timer.setInterval(600)
+            timer.timeout.connect(self._on_flicker)
+        timer.start()
+        hp.toast(self, "Flicker", "Press F again to stop.", position="top_right")
+
+    def _on_flicker(self) -> None:
+        layer = self.transformed_moving_image_layer
+        if layer is None:
+            self._flicker_timer.stop()
+            return
+        layer.visible = not layer.visible
 
     @qdebounced(timeout=50)
     def on_toggle_transformed_image(self, _: ty.Any = None) -> None:
@@ -1405,9 +1603,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             "<need more points>",
             bold=True,
             object_name="reg_error",
-            tooltip="Fitting residual: square root of the sum of squared landmark errors. "
-            "This is not independent validation accuracy. Value is <b>red</b>"
-            " if the error is larger than half of the moving image resolution (off by half a pixel).",
+            tooltip="Fitting residual: mean and maximum distance (um) between each fixed point and its moving point"
+            " after the transform, and the number of the worst point. This is not independent validation accuracy."
+            " Value is <b>red</b> if the mean error is larger than 2/3 of the moving image resolution.<br>"
+            "Open the fiducials table (Ctrl+Shift+F) to see the error of every point.",
         )
         self.transform_info = hp.make_label(side_widget, "", wrap=True)
 
@@ -1491,14 +1690,13 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             hp.make_label(self, "Reduce data size"),
             hp.make_h_layout(self.as_uint8, self.as_uint8_warning, spacing=2, stretch_after=True),
         )
-        hidden_settings.addRow(
-            hp.make_btn(
-                side_widget,
-                "Export transformed image...",
-                tooltip="Transform image using the specified transformation matrix and save it as OME-TIFF.",
-                func=self.on_transform_moving,
-            )
+        self.export_transformed_btn = hp.make_btn(
+            side_widget,
+            "Export transformed image...",
+            tooltip="Transform image using the specified transformation matrix and save it as OME-TIFF.",
+            func=self.on_transform_moving,
         )
+        hidden_settings.addRow(self.export_transformed_btn)
 
         side_layout = hp.make_form_layout(parent=side_widget)
         side_layout.addRow(self.import_project_btn)
@@ -1565,54 +1763,6 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             func=(lambda: self.on_clear_modality("fixed"), lambda *args: self.on_clear("both", force=True)),
         )
         hp.show_right_of_mouse(menu)
-
-    def _make_menu(self) -> None:
-        """Make menu items."""
-        # File menu
-        menu_file = hp.make_menu(self, "File")
-        hp.make_menu_item(
-            self,
-            "Import configuration file (.json, .toml)...",
-            "Ctrl+C",
-            menu=menu_file,
-            func=self.on_load_from_project,
-        )
-        hp.make_menu_item(
-            self,
-            "Add fixed image (.tiff, .png, .jpg, .imzML, .tdf, .tsf, + others)...",
-            "Ctrl+F",
-            menu=menu_file,
-            func=self._fixed_widget.on_select_dataset,
-        )
-        hp.make_menu_item(
-            self,
-            "Add moving image (.tiff, .png, .jpg, .imzML, .tdf, .tsf, + others)...",
-            "Ctrl+M",
-            menu=menu_file,
-            func=self._moving_widget.on_select_dataset,
-        )
-        add_quit_action(self, menu_file)
-
-        # Tools menu
-        menu_tools = self._make_tools_menu()
-        hp.make_menu_item(
-            self,
-            "Show fiducials table...",
-            "Ctrl+F",
-            menu=menu_tools,
-            func=self.on_show_fiducials,
-            icon="fiducial",
-            insert=True,
-        )
-
-        # set actions
-        self.menubar = QMenuBar(self)
-        self.menubar.addAction(menu_file.menuAction())
-        self.menubar.addAction(menu_tools.menuAction())
-        self.menubar.addAction(self._make_apps_menu().menuAction())
-        self.menubar.addAction(self._make_config_menu().menuAction())
-        self.menubar.addAction(self._make_help_menu().menuAction())
-        self.setMenuBar(self.menubar)
 
     def _make_focus_layout(self) -> QFormLayout:
         self.lock_btn = hp.make_lock_btn(
@@ -1942,6 +2092,9 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         if key == Qt.Key.Key_V:
             self.on_toggle_transformed_visibility()
             return True
+        if key == Qt.Key.Key_F:
+            self.on_toggle_flicker()
+            return True
         if key == Qt.Key.Key_R:
             self.on_toggle_transformed_view_type()
             return True
@@ -2007,6 +2160,16 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def close(self, force=False) -> bool:
         """Override to handle closing app or just the window."""
         if (
+            self._transform_worker is not None
+            and self._transform_worker.is_running
+            and not hp.confirm(
+                self,
+                "An image is still being exported. Closing now may leave an incomplete OME-TIFF file.<br>Close anyway?",
+                "Export in progress",
+            )
+        ):
+            return False
+        if (
             not force
             or not self.CONFIG.confirm_close
             or QtConfirmCloseDialog(self, "confirm_close", self.on_save_to_project, self.CONFIG).exec_()  # type: ignore[attr-defined]
@@ -2014,6 +2177,8 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         ):
             if self._console:
                 self._console.close()
+            if self._recovery is not None:
+                self._recovery.discard()
             self.CONFIG.save()
             READER_CONFIG.save()
             return True
@@ -2081,6 +2246,8 @@ class ImageRegistrationWindow(Window):
         self._setup_config()
         if project_dir:
             self.plugin._on_load_from_project(project_dir)
+        else:
+            hp.call_later(self, self.plugin.on_offer_recovery, 1000)
 
     @staticmethod
     def _setup_config() -> None:
@@ -2126,21 +2293,43 @@ class ImageRegistrationWindow(Window):
             func=self.plugin.on_save_to_project,
         )
         menu_file.addSeparator()
+        hp.make_menu_item(
+            self,
+            "Add fixed image (.tiff, .png, .jpg, .imzML, .tdf, .tsf, + others)...",
+            "Ctrl+F",
+            menu=menu_file,
+            func=self.plugin._fixed_widget.on_select_dataset,
+        )
+        hp.make_menu_item(
+            self,
+            "Add moving image (.tiff, .png, .jpg, .imzML, .tdf, .tsf, + others)...",
+            "Ctrl+M",
+            menu=menu_file,
+            func=self.plugin._moving_widget.on_select_dataset,
+        )
+        menu_file.addSeparator()
         add_quit_action(self, menu_file)
+
+        # Edit menu
+        menu_edit = hp.make_menu(self, "Edit")
+        hp.make_menu_item(self, "Undo fiducial change", "Ctrl+Z", menu=menu_edit, func=self.plugin.on_undo)
+        hp.make_menu_item(self, "Redo fiducial change", "Ctrl+Shift+Z", menu=menu_edit, func=self.plugin.on_redo)
 
         # Tools menu
         menu_tools = self._make_tools_menu()
         hp.make_menu_item(
             self,
-            "Show Shortcuts...",
-            "Ctrl+Y",
+            "Show fiducials table...",
+            "Ctrl+Shift+F",
             menu=menu_tools,
-            func=self.plugin.on_show_shortcuts,
+            func=self.plugin.on_show_fiducials,
+            icon="fiducial",
         )
         hp.make_menu_item(self, "Validate registration...", menu=menu_tools, func=self.on_validate_registration)
 
         self.menubar = QMenuBar(self)
         self.menubar.addAction(menu_file.menuAction())
+        self.menubar.addAction(menu_edit.menuAction())
         self.menubar.addAction(menu_tools.menuAction())
         self.menubar.addAction(self._make_apps_menu().menuAction())
         self.menubar.addAction(self._make_config_menu().menuAction())
@@ -2179,8 +2368,11 @@ class ImageRegistrationWindow(Window):
     def _make_statusbar(self) -> None:
         """Make status bar."""
         super()._make_statusbar()
-        self.shortcuts_btn.show()
         self.plugin._make_statusbar(self.statusbar)
+
+    def on_show_shortcuts(self) -> None:
+        """Show the shortcuts of the Fiducials app."""
+        self.plugin.on_show_shortcuts()
 
     def closeEvent(self, evt) -> None:
         """Close event."""

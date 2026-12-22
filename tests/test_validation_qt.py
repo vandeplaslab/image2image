@@ -298,16 +298,15 @@ def test_cli_validate_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_launcher_validate_tile(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
-    from qtextra.widgets.qt_tile import QtTileWidget
-
-    from image2image.qt.launcher import Launcher
+    from image2image.qt.launcher import AppCard, Launcher
 
     calls = []
     monkeypatch.setattr("image2image.qt._dialog_base.create_new_window", lambda *args: calls.append(args))
     launcher = Launcher(None)
     qtbot.addWidget(launcher)
-    tile = next(tile for tile in launcher.findChildren(QtTileWidget) if "Validate" in tile._tile.title)
-    tile._tile.func()
+    card = next(card for card in launcher.findChildren(AppCard) if card.app.title == "Validate")
+    card.func()
+    launcher._ready_timer.stop()
     assert calls == [("validate",)]
 
 

@@ -99,7 +99,7 @@ Here are the steps to apply a transformation to an image:
 
 ### Scalebar
 
-You can easily display scalebar on your image by clicking on the `Tools > Show scale bar controls...` or ++control+s++ on your keyboard.
+You can easily display scalebar on your image by clicking on the `Tools > Show scale bar controls...` or ++control+b++ on your keyboard.
 
 <figure markdown>
   ![scalebar](../assets/scalebar.jpg){ width=300px; }

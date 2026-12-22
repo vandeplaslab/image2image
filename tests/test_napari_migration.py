@@ -119,6 +119,10 @@ class RegistrationLayerHarness:
     def on_predict(*_args) -> None:
         """Receive point-add events during setup."""
 
+    @staticmethod
+    def _on_points_changed(*_args) -> None:
+        """Receive layer data events for the undo history."""
+
 
 def _unit_names(layer: Layer) -> tuple[str, ...]:
     return tuple(map(str, layer.units))

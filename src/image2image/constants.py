@@ -94,7 +94,7 @@ FITTING_HELP = (
     "they are <b>not independent validation accuracy</b>.</p>\n"
     "<p><b>Units:</b> um in the moving image.<br>"
     "<b>Availability:</b> requires the original fitting landmarks.</p>\n"
-    "<p>Register's original <b>root-sum-square</b> error is preserved. It increases with point count.</p>"
+    "<p>The Fiducials app shows the mean and maximum of these residuals, in um of the fixed image.</p>"
 )
 OVERLAP_HELP = (
     "<p><b>Corresponding region overlap</b></p>\n"

@@ -13,6 +13,9 @@ from image2image.utils._appdirs import USER_CONFIG_DIR
 class State:
     """State of the application."""
 
+    # name of the tool running in this process (e.g. 'viewer'), set by `image2image.main.run`
+    tool: str = ""
+
     @property
     def is_mac_arm_pyinstaller(self) -> bool:
         """Check if running on Mac ARM with PyInstaller."""

@@ -32,6 +32,7 @@ from image2image.enums import ELASTIX_PROJECT_SUFFIXES, LEVEL_TO_PYRAMID, PYRAMI
 from image2image.models.data import DataModel
 from image2image.qt._dialog_base import BasePluginMixin
 from image2image.qt._dialog_mixins import SingleViewerMixin, SingleViewerPluginMixin
+from image2image.qt._notify import QueueNotifier
 from image2image.utils.utilities import MICROMETER_UNITS
 from image2image.utils.valis import hash_preprocessing
 
@@ -1598,6 +1599,7 @@ class ImageWsiWindow(SingleViewerMixin):
         self._setup_config()
         self.queue_popup = self.plugin.queue_popup
         self.queue_btn.clicked.connect(self.queue_popup.show)  # noqa
+        self._queue_notifier = QueueNotifier(self)
         # the plugin is created in `_setup_ui` (called by the base class) without the project, so load it here
         if project_dir:
             self.plugin._on_load_from_project(project_dir)

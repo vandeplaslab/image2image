@@ -6,11 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from qtextra.widgets.qt_tile import QtTileWidget
 
 from image2image.config import STATE
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget
-from image2image.qt.launcher import Launcher
+from image2image.qt.launcher import AppCard, Launcher
 
 ENV_VAR = "IMAGE2IMAGE_I2REG_PATH"
 
@@ -73,5 +72,5 @@ def test_setup_i2reg_path_keeps_run_disabled_without_backend(no_valis) -> None:
 def test_launcher_lists_valis_app(qtbot) -> None:
     launcher = Launcher(None)
     qtbot.addWidget(launcher)
-    titles = [tile._tile.title for tile in launcher.findChildren(QtTileWidget)]
-    assert "Valis<br>App" in titles
+    titles = [card.app.title for card in launcher.findChildren(AppCard)]
+    assert "Valis" in titles

@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+import click
 import pytest
 from click.testing import CliRunner
 from koyo.system import is_installed
@@ -67,3 +68,22 @@ def test_cli_accepts_project_file(
     assert len(calls) == 1
     assert calls[0]["tool"] == tool
     assert calls[0]["project_dir"] == str(project_path.resolve())
+
+
+@click.command("hello")
+def _lazy_hello() -> None:
+    """Command used to test lazy loading."""
+
+
+def test_lazy_group_imports_command_on_first_use() -> None:
+    """A lazy subcommand is imported only when it is looked up or listed."""
+    from image2image.cli import LazyGroupedGroup
+
+    group = LazyGroupedGroup(name="test")
+    group.add_lazy_command("hello", "test_cli:_lazy_hello", help_group="Utility")
+    group.add_lazy_command("missing", "image2image.cli:_no_such_command", help_group="Utility")
+    ctx = click.Context(group)
+    assert "hello" in group.lazy_commands
+    assert list(group.list_commands(ctx)) == ["hello"]
+    assert not group.lazy_commands
+    assert group.get_command(ctx, "missing") is None

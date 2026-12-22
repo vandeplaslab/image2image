@@ -27,6 +27,20 @@ from image2image.exceptions import MultiSceneCziError, UnsupportedFileFormatErro
 from image2image.qt._dialogs._list import QtDatasetList, QtDatasetToolbar
 from image2image.utils.utilities import extract_extension, log_exception_or_error, open_docs
 
+
+def _remember_loaded_files(model: DataModel, keys: list[str]) -> None:
+    """Add the files behind `keys` to the recent list, for apps that can reopen plain files."""
+    from image2image.config import STATE
+    from image2image.utils.recent import FILE_TOOLS, add_recent
+
+    if STATE.tool not in FILE_TOOLS:
+        return
+    paths = {getattr(model.get_reader_for_key(key), "path", None) for key in keys or []}
+    for path in paths:
+        if path:
+            add_recent(path, STATE.tool, "file")
+
+
 if ty.TYPE_CHECKING:
     from qtextraplot._napari.image.wrapper import NapariImageView
 
@@ -81,7 +95,7 @@ class CloseDatasetDialog(QtDialog):
     def on_filter(self) -> None:
         """Filter."""
         text = self.filter_by_name.text().lower()
-        for index, (checkbox, label) in enumerate(zip(self.checkboxes, self.labels)):
+        for index, (checkbox, label) in enumerate(zip(self.checkboxes, self.labels, strict=False)):
             visible = text in self.index_to_path[index].lower()
             checkbox.setHidden(not visible)
             label.setHidden(not visible)
@@ -631,6 +645,7 @@ class DatasetDialog(QtDialog):
         self.on_populate_table()
         if model:
             self.evt_loaded_keys.emit(model.just_added_keys)  # noqa
+            _remember_loaded_files(model, keys)
 
     def _on_loaded_dataset_with_preselection(self, model: DataModel, select: bool = True) -> None:
         """Finished loading data."""

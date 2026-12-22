@@ -1,6 +1,5 @@
 """Transformation model."""
 
-import typing as ty
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -164,15 +163,19 @@ class Transformation(BaseModel):
         coords = self.transform.inverse(coords)
         return coords
 
-    def error(self) -> float:
-        """Return fitted-landmark root-sum-square error, not independent validation accuracy."""
+    def residuals(self) -> np.ndarray:
+        """Return the fitting error of each landmark pair in um (fixed image), not independent validation accuracy."""
         if self.transform is None:
             raise ValueError("No transformation found.")
         moving_points = self.moving_points
         moving_points = self.apply_moving_initial_transform(moving_points)  # type: ignore[arg-type]
         transformed_points = self.transform(moving_points)
-        transformed_points = transformed_points * self.fixed_model.get_resolution()  # type: ignore[union-attr]
-        return float(np.sqrt(np.sum((self.fixed_points * self.fixed_model.get_resolution() - transformed_points) ** 2)))
+        resolution = self.fixed_model.get_resolution()  # type: ignore[union-attr]
+        return np.sqrt(np.sum(((self.fixed_points - transformed_points) * resolution) ** 2, axis=1))  # type: ignore[no-any-return]
+
+    def error(self) -> float:
+        """Return fitted-landmark root-sum-square error, not independent validation accuracy."""
+        return float(np.sqrt(np.sum(self.residuals() ** 2)))
 
     @property
     def matrix(self) -> np.ndarray:
@@ -261,7 +264,8 @@ class Transformation(BaseModel):
                 info += f"{sep}rotation: {radians:.3f} ({degrees:.3f}°)"
             if error:
                 with suppress(ValueError):
-                    info += f"{sep}fitting error (root-sum-square): {self.error():.2f}"
+                    residuals = self.residuals()
+                    info += f"{sep}fitting error (mean/max, um): {residuals.mean():.2f} / {residuals.max():.2f}"
         if n:
             if self.fixed_points is not None:
                 info += f"{sep}no. fixed: {len(self.fixed_points)}"

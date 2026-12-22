@@ -41,6 +41,42 @@ AVAILABLE_TOOLS = [
 #     AVAILABLE_TOOLS.pop(AVAILABLE_TOOLS.index("convert"))
 
 
+class LazyGroupedGroup(GroupedGroup):
+    """Grouped click group whose slow subcommands are imported only when they are needed."""
+
+    def __init__(self, *args: ty.Any, **kwargs: ty.Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lazy_commands: dict[str, tuple[str, str]] = {}
+
+    def add_lazy_command(self, name: str, import_path: str, help_group: str) -> None:
+        """Register `name` to be imported from `import_path` ("module:attribute") on first use."""
+        self.lazy_commands[name] = (import_path, help_group)
+
+    def _load_lazy(self, name: str) -> click.Command | None:
+        import importlib
+
+        import_path, help_group = self.lazy_commands.pop(name)
+        module_name, attr = import_path.split(":")
+        command = getattr(importlib.import_module(module_name), attr, None)
+        # e.g. 'valis' is None when its optional dependency is missing
+        if command is not None:
+            self.add_command(command, name=name, help_group=help_group)
+        return command
+
+    def list_commands(self, ctx: click.Context) -> ty.Iterable[str]:
+        """List commands, loading lazy ones so the help shows only commands that are available."""
+        for name in list(self.lazy_commands):
+            self._load_lazy(name)
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        """Return the command, importing it first if it is lazy."""
+        cmd_name = self.resolve_alias(cmd_name)
+        if cmd_name in self.lazy_commands:
+            self._load_lazy(cmd_name)
+        return super().get_command(ctx, cmd_name)
+
+
 def _cli_setup(
     verbosity: float, no_color: bool, info: bool = False, dev: bool = False, setup: bool = True
 ) -> tuple[float, bool]:
@@ -75,7 +111,7 @@ def _cli_setup(
 @click.group(
     context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 120, "ignore_unknown_options": True},
     invoke_without_command=True,
-    cls=GroupedGroup,
+    cls=LazyGroupedGroup,
 )
 @click.option(
     "-t",
@@ -231,14 +267,12 @@ if is_installed("image2image_io"):
 
 
 if is_installed("image2image_reg"):
-    from image2image_reg.cli import elastix, merge, valis
-
-    # registration
-    cli.add_command(elastix, help_group="Registration")
-    if valis:
-        cli.add_command(valis, help_group="Registration")
-
-if merge:
+    # importing image2image_reg.cli takes seconds (dask, pandas, zarr, ...), and every GUI tool is started through
+    # this module, so these commands are only imported when invoked or listed in the help
+    cli.add_lazy_command("elastix", "image2image_reg.cli:elastix", help_group="Registration")
+    cli.add_lazy_command("valis", "image2image_reg.cli:valis", help_group="Registration")
+    cli.add_lazy_command("merge", "image2image_reg.cli:merge", help_group="Utility")
+elif merge:
     cli.add_command(merge, help_group="Utility")
 
 

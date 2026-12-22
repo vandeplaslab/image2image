@@ -1,5 +1,6 @@
 """Register app."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -285,3 +286,173 @@ def test_register_unhandled_key_is_not_marked_handled() -> None:
     plugin = make_register_plugin_for_key_tests()
 
     assert plugin._handle_key_press(Qt.Key.Key_B) is False, "Unknown shortcut should be unhandled."
+
+
+def test_get_random_image_is_lazy_and_stable() -> None:
+    """Test that the random view keeps every pyramid level, masks background and is stable per tile."""
+    import dask.array as da
+
+    from image2image.qt.dialog_register import get_random_image
+
+    level0 = np.ones((2048, 2048), dtype=np.uint16)
+    level0[:10, :10] = 0
+    pyramid = [level0, level0[::2, ::2]]
+    random = get_random_image(pyramid)
+    assert len(random) == 2
+    assert all(isinstance(level, da.Array) for level in random)
+    assert random[0].shape == level0.shape
+    assert random[0].dtype == np.float32
+    first = random[0][:16, :16].compute()
+    assert np.isnan(first[:10, :10]).all()
+    assert np.nanmin(first) >= 0.5
+    np.testing.assert_array_equal(first, random[0][:16, :16].compute())
+
+
+def test_fiducials_table_shows_errors_and_flags_outlier(qtbot) -> None:
+    """The fiducials table lists each point's error and marks the far-off point as an outlier."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    rng = np.random.default_rng(0)
+    moving = rng.uniform(0, 500, size=(12, 2))
+    fixed = moving + rng.normal(0, 0.5, size=moving.shape)
+    fixed[5] += [12.0, -9.0]
+    with plugin.fixed_points_layer.events.data.blocker(), plugin.moving_points_layer.events.data.blocker():
+        plugin.fixed_points_layer.data = fixed
+        plugin.moving_points_layer.data = moving
+    plugin._on_run()
+    dialog = plugin.fiducials_dlg
+    dialog.on_load()
+
+    assert dialog.errors is not None and len(dialog.errors) == 12
+    assert int(np.argmax(dialog.errors)) == 5
+    fit_column = dialog.TABLE_CONFIG.find_col_id("fit")
+    error_column = dialog.TABLE_CONFIG.find_col_id("error_um")
+    model = dialog.table.model()
+    assert model.index(5, fit_column).data() == "outlier"
+    assert model.index(0, fit_column).data() == ""
+    assert float(model.index(5, error_column).data()) == pytest.approx(dialog.errors[5], abs=1e-3)
+    assert "(#6)" in plugin.transform_error.text()
+
+
+def test_flicker_blinks_transformed_image_and_restores_it(qtbot, monkeypatch: MonkeyPatch) -> None:
+    """F starts blinking the transformed moving image; pressing it again restores the visibility."""
+    from image2image_io.config import CONFIG as READER_CONFIG
+
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    layer = SimpleNamespace(visible=True)
+    monkeypatch.setattr(ImageRegistrationPlugin, "transformed_moving_image_layer", property(lambda _self: layer))
+    assert plugin.on_handle_key_press(Qt.Key.Key_F)
+    assert plugin._flicker_timer.isActive()
+    plugin._on_flicker()
+    assert layer.visible is False
+    plugin.on_handle_key_press(Qt.Key.Key_F)
+    assert not plugin._flicker_timer.isActive()
+    assert layer.visible is READER_CONFIG.show_transformed
+
+
+def test_undo_redo_restores_fiducials(qtbot) -> None:
+    """Ctrl+Z undoes a fiducial edit and Ctrl+Shift+Z redoes it."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin.fixed_points_layer.data = np.array([[1.0, 2.0]])
+    plugin.moving_points_layer.data = np.array([[3.0, 4.0]])
+    plugin.fixed_points_layer.data = np.array([[1.0, 2.0], [5.0, 6.0]])
+
+    plugin.on_undo()
+    np.testing.assert_array_equal(plugin.fixed_points_layer.data, [[1.0, 2.0]])
+    plugin.on_undo()
+    assert len(plugin.moving_points_layer.data) == 0
+    plugin.on_redo()
+    np.testing.assert_array_equal(plugin.moving_points_layer.data, [[3.0, 4.0]])
+    assert plugin._autosave_dirty
+
+
+def test_deleting_table_rows_is_one_undo_step(qtbot) -> None:
+    """Deleting a pair in the fiducials table removes it from both layers and undoes in one step."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin.fixed_points_layer.data = np.array([[1.0, 2.0], [5.0, 6.0]])
+    plugin.moving_points_layer.data = np.array([[3.0, 4.0], [7.0, 8.0]])
+    dlg = plugin.fiducials_dlg
+    dlg.on_load()
+    dlg.table.selectRow(0)
+
+    dlg.on_delete_row()
+    assert len(plugin.fixed_points_layer.data) == len(plugin.moving_points_layer.data) == 1
+    plugin.on_undo()
+    assert len(plugin.fixed_points_layer.data) == len(plugin.moving_points_layer.data) == 2
+
+
+def test_close_during_export_asks_first(qtbot, monkeypatch: MonkeyPatch) -> None:
+    """Closing while an image is exported asks before leaving a partial file behind."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin._transform_worker = SimpleNamespace(is_running=True)
+    asked = []
+    monkeypatch.setattr("qtextra.helpers.confirm", lambda *args, **kwargs: asked.append(args) or False)
+    assert plugin.close() is False
+    assert asked
+    plugin._transform_worker = None
+
+
+def test_autosave_is_offered_after_a_crash(qtbot, monkeypatch: MonkeyPatch) -> None:
+    """An autosave file whose session is gone is offered once and then removed."""
+    from image2image.qt._register._recovery import find_orphaned, get_recovery_dir
+
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    assert plugin._recovery is not None
+    plugin._recovery.path.write_text("{}")
+    assert find_orphaned("register") == []  # this session is still running
+
+    crashed = get_recovery_dir() / "register-crashed.i2r.json"
+    crashed.write_text("{}")
+    loaded = []
+    monkeypatch.setattr(plugin, "_on_load_from_project", lambda path, recovered: loaded.append((path, recovered)))
+    monkeypatch.setattr("qtextra.helpers.confirm", lambda *args, **kwargs: True)
+    plugin.on_offer_recovery()
+    assert loaded == [(crashed, True)]
+    assert not crashed.exists()
+
+    plugin._recovery.discard()
+    assert not plugin._recovery.path.exists()
+
+
+def test_autosave_writes_a_loadable_project(qtbot, tmp_path) -> None:
+    """The autosave file is an ordinary project file that the importer can read back."""
+    import tifffile
+
+    from image2image.models.transformation import load_transform_from_file
+
+    rng = np.random.default_rng(0)
+    for name in ("fixed.tiff", "moving.tiff"):
+        tifffile.imwrite(tmp_path / name, rng.integers(0, 255, (128, 128), dtype=np.uint8))
+    window = ImageRegistrationWindow(None, run_check_version=False)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    plugin._fixed_widget.on_set_path([str(tmp_path / "fixed.tiff")])
+    plugin._moving_widget.on_set_path([str(tmp_path / "moving.tiff")])
+    qtbot.waitUntil(lambda: plugin.fixed_model.n_paths == 1 and plugin.moving_model.n_paths == 1, timeout=20_000)
+    qtbot.waitUntil(lambda: bool(plugin._moving_widget.dataset_choice.currentText()), timeout=20_000)
+
+    points = np.array([[10.0, 10.0], [10.0, 100.0], [100.0, 10.0], [100.0, 100.0], [50.0, 60.0]])
+    plugin.fixed_points_layer.data = points
+    plugin.moving_points_layer.data = points + 2
+    plugin._on_run()
+    assert plugin.transform_model.is_valid() and plugin._autosave_dirty
+    plugin.on_autosave()
+    assert plugin._recovery.path.exists() and not plugin._autosave_dirty
+
+    result = load_transform_from_file(plugin._recovery.path, fixed_image=True, moving_image=True)
+    fixed_paths, fixed_points, moving_paths, moving_points = result[1], result[3], result[6], result[8]
+    assert [Path(p).name for p in fixed_paths] == ["fixed.tiff"]
+    assert [Path(p).name for p in moving_paths] == ["moving.tiff"]
+    np.testing.assert_allclose(fixed_points, points)
+    np.testing.assert_allclose(moving_points, points + 2)

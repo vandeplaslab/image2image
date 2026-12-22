@@ -16,6 +16,7 @@ from qtpy.QtGui import QKeyEvent
 from qtpy.QtWidgets import QFormLayout
 
 from image2image.config import get_register_config
+from image2image.utils.transform import find_outliers, leave_one_out_errors
 from image2image.utils.utilities import open_docs
 
 if ty.TYPE_CHECKING:
@@ -42,9 +43,19 @@ class FiducialsDialog(QtFramelessTool):
         .add("x-f(px)", "x_px_fixed", "float", 50)
         .add("y-m(px)", "y_px_moving", "float", 50)
         .add("x-m(px)", "x_px_moving", "float", 50)
+        .add(
+            "error(um)",
+            "error_um",
+            "float",
+            60,
+            tooltip="Distance between the fixed point and the transformed moving point.",
+        )
+        .add("fit", "fit", "str", 60, tooltip="Points that disagree with the others (needs 8 or more points).")
     )
 
     last_point: int = 0
+    errors: np.ndarray | None = None
+    outliers: np.ndarray | None = None
 
     def __init__(self, parent: ImageRegistrationWindow):
         super().__init__(parent)
@@ -83,18 +94,20 @@ class FiducialsDialog(QtFramelessTool):
         if sel_model.hasSelection():
             indices = [index.row() for index in sel_model.selectedRows()]
             indices = sorted(indices, reverse=True)
-            for index in indices:
-                fixed_points = parent.fixed_points_layer.data
-                moving_points = parent.moving_points_layer.data
-                if index < len(fixed_points):
-                    fixed_points = np.delete(fixed_points, index, axis=0)
-                    with parent.fixed_points_layer.events.data.blocker(self.on_load):
-                        parent.fixed_points_layer.data = fixed_points
-                if index < len(moving_points):
-                    moving_points = np.delete(moving_points, index, axis=0)
-                    with parent.fixed_points_layer.events.data.blocker(self.on_load):
-                        parent.moving_points_layer.data = moving_points
-                logger.debug(f"Deleted index '{index}' from fiducial table")
+            # one undo step for the whole delete, with fixed and moving points removed together
+            with parent.points_edit():
+                for index in indices:
+                    fixed_points = parent.fixed_points_layer.data
+                    moving_points = parent.moving_points_layer.data
+                    if index < len(fixed_points):
+                        fixed_points = np.delete(fixed_points, index, axis=0)
+                        with parent.fixed_points_layer.events.data.blocker(self.on_load):
+                            parent.fixed_points_layer.data = fixed_points
+                    if index < len(moving_points):
+                        moving_points = np.delete(moving_points, index, axis=0)
+                        with parent.moving_points_layer.events.data.blocker(self.on_load):
+                            parent.moving_points_layer.data = moving_points
+                    logger.debug(f"Deleted index '{index}' from fiducial table")
             self.table.scrollTo(sel_model.currentIndex())
             self.evt_update.emit()
 
@@ -156,9 +169,40 @@ class FiducialsDialog(QtFramelessTool):
         else:
             logger.debug("No fiducial points to zoom-in on.")
 
-    def _extra_values(self, _row: int) -> list[str]:
-        """Return values for columns that subclasses append to TABLE_CONFIG."""
-        return []
+    def _extra_values(self, row: int) -> list[str]:
+        """Return the error and outlier flag of a row (subclasses with other extra columns override this)."""
+        if self.errors is None or self.outliers is None or row >= len(self.errors):
+            return ["", ""]
+        return [f"{self.errors[row]:.3f}", "outlier" if self.outliers[row] else ""]
+
+    def _compute_errors(self) -> None:
+        """Compute the error of each point pair, when the transformation matches the current points."""
+        self.errors = self.outliers = None
+        model = self.parent().transform_model
+        n = 0 if model.fixed_points is None else len(model.fixed_points)
+        n_moving = 0 if model.moving_points is None else len(model.moving_points)
+        if model.transform is None or n == 0 or n != n_moving or n != self.n_points:
+            return
+        try:
+            self.errors = model.residuals()
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.trace(f"Could not compute point errors: {exc}")
+            return
+        try:
+            moving = model.apply_moving_initial_transform(model.moving_points)
+            self.outliers = find_outliers(leave_one_out_errors(moving, model.fixed_points, model.transformation_type))
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            logger.trace(f"Could not check for outliers: {exc}")
+            self.outliers = np.zeros(len(self.errors), dtype=bool)
+
+    def on_select_worst(self) -> None:
+        """Select and zoom in on the point with the largest error."""
+        if self.errors is None or not len(self.errors):
+            hp.toast(self, "No errors", "Add at least three point pairs to compute the transformation.", icon="info")
+            return
+        row = int(np.argmax(self.errors))
+        self.table.selectRow(row)
+        self.on_select_point(row)
 
     def on_load(self, _evt: ty.Any = None) -> None:
         """On load."""
@@ -175,6 +219,8 @@ class FiducialsDialog(QtFramelessTool):
         array = np.full((n, 4), fill_value=np.nan)
         array[0 : len(fixed_points_layer.data), 0:2] = fixed_points_layer.data
         array[0 : len(moving_points_layer.data), 2:] = moving_points_layer.data
+        self.points_data = array
+        self._compute_errors()
 
         data = []
         for index, row in enumerate(array, start=1):
@@ -187,7 +233,11 @@ class FiducialsDialog(QtFramelessTool):
         self.table.add_data(data)
         if model_index.isValid() and model_index.row() < self.table.n_rows:
             self.table.scrollTo(model_index)
-        self.points_data = array
+        fit_column = self.TABLE_CONFIG.find_col_id("fit")
+        if fit_column >= 0:
+            from qtextra.config import THEMES
+
+            self.table.model().set_categorical_colormap(fit_column, colors={"outlier": THEMES.get_hex_color("warning")})
 
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QFormLayout:
@@ -213,12 +263,25 @@ class FiducialsDialog(QtFramelessTool):
         layout = hp.make_form_layout(parent=self, margin=6)
         layout.addRow(header_layout)
         layout.addRow(self.table)
-        layout.addRow("Zoom factor", self.zoom_factor)
+        layout.addRow(
+            hp.make_h_layout(
+                hp.make_label(self, "Zoom factor"),
+                self.zoom_factor,
+                hp.make_btn(
+                    self,
+                    "Go to worst point",
+                    tooltip="Select and zoom in on the point with the largest error.",
+                    func=self.on_select_worst,
+                ),
+                stretch_id=(1,),
+                spacing=4,
+            )
+        )
         layout.addRow(
             hp.make_h_layout(
                 hp.make_label(
                     self,
-                    "<b>Tip.</b> Double-click on a row to zoom in on the point.<br>"
+                    "<b>Tip.</b> Double-click on a row to zoom in on the point. Outliers are highlighted.<br>"
                     "<b>Tip.</b> Press  <b>Delete</b> or <b>Backspace</b> to delete a point.",
                     alignment=Qt.AlignmentFlag.AlignHCenter,
                     object_name="tip_label",

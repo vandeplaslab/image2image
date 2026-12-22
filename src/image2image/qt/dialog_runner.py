@@ -29,6 +29,7 @@ import image2image.qt.helpers as ih
 from image2image import __version__
 from image2image.config import STATE, RunnerConfig, get_runner_config
 from image2image.qt._dialog_base import Window
+from image2image.qt._notify import QueueNotifier
 from image2image.qt._runner._card import QUEUED_STATUSES, QtRunnerProjectCard
 from image2image.qt._runner._constants import (
     PROJECT_FILE_FILTER,
@@ -75,6 +76,7 @@ class ImageRunnerWindow(Window):
             run_check_version=run_check_version,
         )
         QUEUE.add_action("Open in viewer", self.on_open_task_in_viewer, "viewer")
+        self._queue_notifier = QueueNotifier(self)
         if project_dir:
             self.on_add_project_paths([Path(project_dir)])
 

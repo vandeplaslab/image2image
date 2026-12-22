@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import re
 import typing as ty
+from collections import OrderedDict
 from functools import partial
 from pathlib import Path
 
@@ -396,31 +397,63 @@ def get_next_color(index: int, layer_list: LayerList, kind: ty.Literal["shapes",
     return get_random_hex_color()
 
 
+CONTRAST_SAMPLE_SIZE = 1_000_000
+
+
+def _pick_contrast_level(array: list[np.ndarray], target: int = CONTRAST_SAMPLE_SIZE) -> np.ndarray:
+    """Return the smallest pyramid level that still has at least `target` elements.
+
+    Falls back to the smallest level when every level is below `target`. Reading a small level keeps lazy
+    (dask) pyramids from decoding a large number of tiles just to estimate contrast.
+    """
+    by_size = sorted(array, key=lambda level: level.size)
+    for level in by_size:
+        if level.size >= target:
+            return level
+    return by_size[-1]
+
+
+def _contrast_sample(array: np.ndarray, target: int = CONTRAST_SAMPLE_SIZE) -> np.ndarray:
+    """Stride the spatial axes of `array` so that roughly `target` elements remain.
+
+    The spatial axes are the last two, or the two before a trailing RGB(A) axis. Other axes (e.g. channels)
+    are kept whole.
+    """
+    if array.size <= target or array.ndim < 2:
+        return array
+    ndim = array.ndim
+    axes = (ndim - 3, ndim - 2) if ndim >= 3 and array.shape[-1] in (3, 4) else (ndim - 2, ndim - 1)
+    step = int(np.ceil(np.sqrt(array.size / target)))
+    slices = [slice(None)] * ndim
+    for axis in axes:
+        slices[axis] = slice(None, None, step)
+    return array[tuple(slices)]
+
+
+def _integer_max_range(dtype: np.dtype) -> tuple[float, float] | None:
+    """Return the full value range for integer types that benefit from a wider contrast slider."""
+    if dtype in [np.int16, np.int32, np.uint16]:
+        info = np.iinfo(dtype)
+        return info.min, info.max
+    return None
+
+
 def get_contrast_limits(array: list[np.ndarray]) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    """Estimate contrast limits."""
+    """Estimate contrast limits from a subsample of a low-resolution pyramid level.
+
+    Returns
+    -------
+    tuple
+        The `(contrast_limits, contrast_limits_range)` pair; the range is only set for 16/32-bit integer data.
+    """
     from napari.layers.utils.layer_utils import calc_data_range
 
     if len(array) == 0:
         return None, None
 
-    if len(array) == 1:
-        array_ = array[0]
-    else:
-        mid = len(array) // 2
-        array_ = array[mid]
-
-    data_range, max_range = None, None
-    if 1e5 > array_.size < 1e7:
-        array_ = array_[::50, ::50]
-    elif array_.size > 1e7:
-        array_ = array_[::100, ::100]
-    # if array_.dtype == np.uint8:
-    #     data_range = max_range = (0, 255)
-    elif array_.dtype in [np.int16, np.int32, np.uint16]:
-        max_range = np.iinfo(array_.dtype).min, np.iinfo(array_.dtype).max
-
-    if data_range is None:
-        data_range = calc_data_range(array_.astype(np.float32))
+    array_ = _contrast_sample(_pick_contrast_level(array))
+    max_range = _integer_max_range(array_.dtype)
+    data_range = calc_data_range(np.asarray(array_).astype(np.float32))
     return check_value_order(*data_range), check_value_order(*max_range) if max_range else max_range
 
 
@@ -435,23 +468,47 @@ def get_simple_contrast_limits(
     else:
         if len(array) == 0:
             return None, None
-        array_ = array[0] if len(array) == 1 else array[-1]
+        array_ = array[0] if len(array) == 1 else min(array, key=lambda level: level.size)
 
-    data_range, max_range = None, None
-    if 1e5 > array_.size < 1e7:
-        array_ = array_[tuple(slice(None, None, 50) for _ in range(array_.ndim))]
-    elif array_.size > 1e7:
-        array_ = array_[tuple(slice(None, None, 100) for _ in range(array_.ndim))]
-    elif array_.dtype in [np.int16, np.int32, np.uint16]:
-        max_range = np.iinfo(array_.dtype).min, np.iinfo(array_.dtype).max
-
-    if data_range is None:
-        data_range = (0, np.nanquantile(np.array(array_), 0.99))
+    array_ = _contrast_sample(array_)
+    max_range = _integer_max_range(array_.dtype)
+    data_range = (0, np.nanquantile(np.array(array_), 0.99))
     data_range = check_value_order(*data_range)
     if data_range[0] == data_range[1]:
         increment = 1.0 if np.issubdtype(array_.dtype, np.integer) else 0.001
         data_range = (data_range[0], data_range[1] + increment)
     return data_range, check_value_order(*max_range) if max_range else max_range
+
+
+_CONTRAST_CACHE: OrderedDict[tuple, tuple] = OrderedDict()
+_CONTRAST_CACHE_SIZE = 512
+
+
+def get_cached_contrast_limits(
+    key: ty.Hashable, array: list[np.ndarray] | np.ndarray, simple: bool = False
+) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+    """Return contrast limits for `array`, reusing the previous estimate stored under `key`.
+
+    Parameters
+    ----------
+    key
+        Identifies the image, e.g. `(reader path, channel name)`. The shape and dtype of `array` are added to it.
+    array
+        Image or pyramid to estimate the limits from on a cache miss.
+    simple
+        Use `get_simple_contrast_limits` (0 to 99th percentile) instead of `get_contrast_limits`.
+    """
+    first = array if isinstance(array, np.ndarray) else (array[0] if len(array) else None)
+    signature = (tuple(first.shape), str(first.dtype)) if first is not None else None
+    cache_key = (key, signature, simple)
+    if cache_key in _CONTRAST_CACHE:
+        _CONTRAST_CACHE.move_to_end(cache_key)
+        return _CONTRAST_CACHE[cache_key]
+    result = get_simple_contrast_limits(array) if simple else get_contrast_limits(array)  # type: ignore[arg-type]
+    _CONTRAST_CACHE[cache_key] = result
+    if len(_CONTRAST_CACHE) > _CONTRAST_CACHE_SIZE:
+        _CONTRAST_CACHE.popitem(last=False)
+    return result
 
 
 def vispy_colormap(color: str | np.ndarray) -> VispyColormap:
