@@ -1014,6 +1014,10 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
         )
         if not filename:
             return
+        # overwriting deletes the output before the source is read, so the source would be lost
+        if Path(filename).resolve() == Path(reader.path).resolve():
+            hp.warn_pretty(self, "Choose a different file: the image cannot be exported onto itself.", "Invalid file")
+            return
         # writing a full-resolution OME-TIFF can take minutes, so keep the UI responsive
         self.export_transformed_btn.setEnabled(False)
         self._transform_worker = create_worker(

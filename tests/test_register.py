@@ -431,6 +431,32 @@ def test_close_during_export_asks_first(qtbot, monkeypatch: MonkeyPatch) -> None
     plugin._transform_worker = None
 
 
+def test_export_onto_source_image_is_refused(qtbot, monkeypatch: MonkeyPatch, tmp_path: Path) -> None:
+    """Choosing the moving image itself as output warns and never starts the (deleting) export."""
+    window = ImageRegistrationWindow(None)
+    qtbot.addWidget(window)
+    plugin = window.plugin
+    source = tmp_path / "moving.ome.tiff"
+    source.write_bytes(b"original")
+    reader = SimpleNamespace(path=source, allow_extraction=False)
+    monkeypatch.setattr(plugin, "_get_transform_model", lambda: SimpleNamespace(to_dict=lambda **kwargs: {}))
+    monkeypatch.setattr(plugin, "_get_moving_key", lambda: "moving")
+    monkeypatch.setattr(type(plugin.moving_model), "get_reader_for_key", lambda self, key: reader)
+    monkeypatch.setattr("image2image_io.utils.warp.ImageWarper", lambda *args, **kwargs: object())
+    monkeypatch.setattr("qtextra.helpers.get_save_filename", lambda *args, **kwargs: str(source))
+    warned = []
+    monkeypatch.setattr("qtextra.helpers.warn_pretty", lambda *args, **kwargs: warned.append(args))
+    started = []
+    monkeypatch.setattr("image2image.qt.dialog_register.create_worker", lambda *args, **kwargs: started.append(args))
+
+    plugin.on_transform_moving()
+
+    assert warned
+    assert not started
+    assert plugin._transform_worker is None
+    assert source.read_bytes() == b"original"
+
+
 def test_autosave_is_offered_after_a_crash(qtbot, monkeypatch: MonkeyPatch) -> None:
     """An autosave file whose session is gone is offered once and then removed."""
     from image2image.qt._register._recovery import find_orphaned, get_recovery_dir
