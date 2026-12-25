@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import uuid4
 
 import numpy as np
@@ -17,6 +18,7 @@ from image2image.models.wsiprep import Registration
 
 if TYPE_CHECKING:
     from image2image_io.readers import BaseReader
+    from image2image_reg.elastix.quality import RegistrationQuality
     from image2image_reg.workflows import ElastixReg
 
 
@@ -29,6 +31,14 @@ class SectionInfo:
     channels: tuple[str, ...]
     dtype: np.dtype
     rgb: bool
+
+
+class SectionQuality(NamedTuple):
+    """Measured quality of the registration of a section to its neighbor toward the reference."""
+
+    target: int
+    # None when it could not be measured, or the sections were registered before it was recorded
+    quality: RegistrationQuality | None
 
 
 def load_serial_project(path: str | Path) -> Registration:
@@ -206,6 +216,56 @@ def build_serial_registration(
     return project
 
 
+def _quality_to_json(quality: RegistrationQuality | None) -> dict[str, Any] | None:
+    """Return a quality with plain numbers, and null for those that JSON cannot hold."""
+    if quality is None:
+        return None
+    result: dict[str, Any] = {"status": quality["status"], "reasons": list(quality["reasons"])}
+    for key, value in quality.items():
+        if key not in result:
+            result[key] = float(value) if value is not None and math.isfinite(value) else None
+    return result
+
+
+def read_serial_quality(registration: Registration, fingerprint: str | None = None) -> dict[int, SectionQuality]:
+    """Return the quality of the current registration of a serial project.
+
+    Parameters
+    ----------
+    registration : Registration
+        Serial project, e.g. from ``load_serial_project``.
+    fingerprint : str, optional
+        Current ``registration_fingerprint`` of the project, computed when not given.
+
+    Returns
+    -------
+    dict of int to SectionQuality
+        The section each section was registered against and its quality, by section number and without the
+        reference. Empty when the registration is missing or stale.
+    """
+    settings = registration.serial
+    if settings is None or not settings.result_dir:
+        return {}
+    path = Path(settings.result_dir) / "transforms.json"
+    if not path.exists():
+        return {}
+    manifest = json.loads(path.read_text())
+    fingerprint = fingerprint or registration_fingerprint(registration)
+    if not fingerprint == settings.registered_fingerprint == manifest["fingerprint"]:
+        return {}
+    results = {}
+    for source, target, through in settings.registration_paths(registration):
+        number = settings.section_numbers[source]
+        quality = manifest.get("quality", {}).get(str(number))
+        if quality is not None:
+            # These measures always exist, so null stands for a degenerate transform, which must not pass.
+            for key in ("scale", "anisotropy", "folded_fraction", "jacobian_std"):
+                if quality[key] is None:
+                    quality[key] = math.inf
+        results[number] = SectionQuality(settings.section_numbers[through or target], quality)
+    return results
+
+
 def register_serial(path: str | Path, progress: Callable[[str], None] = print) -> Path:
     """Register a saved stack and persist a manifest only after all transforms succeed."""
     import SimpleITK as sitk
@@ -230,7 +290,11 @@ def register_serial(path: str | Path, progress: Callable[[str], None] = print) -
         output = run_dir / f"{name}.h5"
         sitk.WriteTransform(transform, str(output))
         transforms[str(settings.section_numbers[key])] = output.name
-    manifest = {"fingerprint": fingerprint, "transforms": transforms}
+    quality = {
+        edge["modalities"]["source"].removeprefix("section_"): _quality_to_json(edge["quality"])
+        for edge in project.registration_nodes
+    }
+    manifest = {"fingerprint": fingerprint, "transforms": transforms, "quality": quality}
     (run_dir / "transforms.json").write_text(json.dumps(manifest, indent=2))
     settings.result_dir = str(run_dir)
     settings.registered_fingerprint = fingerprint

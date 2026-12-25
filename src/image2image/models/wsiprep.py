@@ -120,6 +120,7 @@ class RegistrationImage(BaseModel):
             self.translate_x,
             self.translate_y,
             self.flip_lr,
+            "",  # registration quality, only known to the Serial Sections app
         ]
 
     def to_dict(self) -> dict:

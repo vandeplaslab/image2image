@@ -44,6 +44,14 @@ through the subprocess queue. Progress and failures appear in the workflow tabs.
 channel or registration-setting changes make earlier registration results stale.
 Run snapshots and registration logs remain available for inspection.
 
+Each section's registration to its neighbor is measured and graded **pass**, **warn**
+or **fail**. The **quality** column in **Sections** shows the grade; hover over a cell
+for the section it was registered against and the reasons. **Registration** lists the
+pairs to check, and **Quality details** opens every measure. A weak pair also affects
+the sections further from the reference, because transformations are composed. Grades
+are hidden when the registration is stale. **n/a** means the pair was not measured,
+as in results from older versions.
+
 ## Reconstruct and inspect
 
 In **Volume**, the initial canvas is the prepared reference image's physical XY extent.
@@ -73,6 +81,14 @@ selection and shared display contrast controls. Click a slice or move its slider
 position. The 3D view is explicitly downsampled and limits its preview array to
 64 MiB. **Open volume** reopens a completed store without requiring source sections.
 
+**Open labels** overlays a segmentation on the open volume, in the slices and the 3D
+view. A label volume is a volume of the same kind with an unsigned integer dtype; its
+first channel holds the label ids and 0 is background. Its ZYX shape, spacing and
+origin must match the open volume. Use **Show labels** and **Label opacity** to adjust
+the overlay. Labels are never averaged: only the full-resolution level is read, and
+the 3D view keeps every n-th voxel, with its own 64 MiB limit. Opening another volume
+removes the overlay.
+
 ## Headless commands
 
 ```sh
@@ -84,3 +100,6 @@ image2image serial reconstruct --project stack.i2wsiprep.json --output stack.ome
 The commands update completed-result locations in the supplied project. The GUI
 uses a separate snapshot per run and adopts results only when the live project
 still matches that run.
+
+`transforms.json` in a run directory stores the measures under `quality`, by section
+number. `image2image.utils.serial.read_serial_quality` returns them for a loaded project.

@@ -102,6 +102,15 @@ class ImageElastix3dWindow(Window):
         .add("translate(x)", "translate_x", "int", 85, sizing="fixed", tooltip="Translate image by N microns.")
         .add("translate(y)", "translate_y", "int", 82, sizing="fixed", tooltip="Translate image by N microns.")
         .add("flip(l-r)", "flip_lr", "bool", 70, sizing="fixed", tooltip="Flip image left-right.", checkable=True)
+        .add(
+            "quality",
+            "quality",
+            "str",
+            70,
+            hidden=True,
+            sizing="fixed",
+            tooltip="Quality of the registration to the neighboring section, only shown in the Serial Sections app.",
+        )
     )
 
     def __init__(

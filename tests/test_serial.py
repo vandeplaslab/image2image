@@ -17,6 +17,7 @@ from image2image.utils.serial import (
     build_serial_registration,
     inspect_sections,
     load_serial_project,
+    read_serial_quality,
     reconstruct_serial,
     register_serial,
     registration_fingerprint,
@@ -194,6 +195,59 @@ def test_reconstruct_native_channels_and_gaps(tmp_path: Path, monkeypatch: pytes
         reconstruct_serial(path, tmp_path / "stale.ome.zarr")
 
 
+def make_quality(status: str = "pass", reasons: tuple[str, ...] = (), **measures: Any) -> dict[str, Any]:
+    """Return the quality of a registration as stored in the manifest."""
+    quality = {
+        "status": status,
+        "reasons": list(reasons),
+        "tissue_iou_start": 0.8,
+        "tissue_iou": 0.9,
+        "nmi_start": 1.1,
+        "nmi": 1.2,
+        "nmi_peak": 0.5,
+        "scale": 1.0,
+        "anisotropy": 1.0,
+        "folded_fraction": 0.0,
+        "jacobian_std": 0.0,
+    }
+    return {**quality, **measures}
+
+
+def add_quality(project: Registration, quality: dict[str, Any]) -> None:
+    """Add the quality of the pairs to the manifest of a registered project."""
+    path = Path(project.serial.result_dir) / "transforms.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "quality": quality}))
+
+
+def test_read_quality(tmp_path: Path) -> None:
+    project = make_project(tmp_path)
+    assert read_serial_quality(project) == {}
+    settings = project.serial
+    keys = settings.ordered_keys(project)
+    settings.section_numbers = dict(zip(keys, [1, 4, 8], strict=True))
+    settings.reference = keys[0]
+    add_identity_registration(project, tmp_path / "registered")
+    # Manifests written before the quality was recorded still name the pairs.
+    assert read_serial_quality(project) == {4: (1, None), 8: (4, None)}
+    add_quality(project, {"4": make_quality("warn", ["scale 1.20"], anisotropy=None), "8": None})
+    result = read_serial_quality(project)
+    assert result[4].target == 1
+    assert result[4].quality["reasons"] == ["scale 1.20"]
+    assert result[4].quality["anisotropy"] == np.inf
+    assert result[8] == (4, None)
+    settings.preset = "affine"
+    assert read_serial_quality(project) == {}
+
+
+def test_quality_is_json_safe() -> None:
+    from image2image.utils.serial import _quality_to_json
+
+    quality = _quality_to_json(make_quality(scale=np.float32(1.5), anisotropy=np.inf, nmi=None))
+    assert json.loads(json.dumps(quality, allow_nan=False)) == quality
+    assert (quality["scale"], quality["anisotropy"], quality["nmi"]) == (1.5, None, None)
+    assert _quality_to_json(None) is None
+
+
 def test_cli_error_is_actionable(tmp_path: Path) -> None:
     path = tmp_path / "old.json"
     path.write_text('{"tool": "wsiprep"}')
@@ -273,7 +327,13 @@ def test_synthetic_registration_and_reconstruction(tmp_path: Path, rgb: bool, pr
     project.serial.section_numbers = dict(zip(project.serial.ordered_keys(project), [1, 3, 6, 9, 10], strict=True))
     path = tmp_path / "synthetic.i2wsiprep.json"
     save_serial_project(path, project)
-    register_serial(path)
+    run_dir = register_serial(path)
+    manifest = json.loads((run_dir / "transforms.json").read_text())
+    assert set(manifest) == {"fingerprint", "transforms", "quality"}
+    assert set(manifest["quality"]) == {"1", "3", "9", "10"}
+    pairs = read_serial_quality(load_serial_project(path))
+    assert {number: pair.target for number, pair in pairs.items()} == {1: 3, 3: 6, 9: 6, 10: 9}
+    assert all(pair.quality["status"] in ("pass", "warn", "fail") for pair in pairs.values())
     volume = open_volume(reconstruct_serial(path, tmp_path / "synthetic.ome.zarr"))
     assert volume.present == (True, False, True, False, False, True, False, False, True, True)
     assert volume.channel_names == (("R", "G", "B") if rgb else ("DAPI", "FITC"))

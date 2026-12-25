@@ -9,16 +9,29 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import qtextra.helpers as hp
+from qtextra.config import THEMES
 from qtextra.queue.queue_widget import QUEUE
 from qtextra.queue.task import Task
-from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QTabWidget, QVBoxLayout, QWidget
+from qtpy.QtCore import QEvent, QModelIndex, Qt
+from qtpy.QtGui import QHelpEvent
+from qtpy.QtWidgets import (
+    QAbstractItemView,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTabWidget,
+    QToolTip,
+    QVBoxLayout,
+    QWidget,
+)
 
 from image2image.models.serial import SerialSettings
 from image2image.qt._serial_volume import SerialVolumeWidget
+from image2image.qt._wsi._quality import STATUS_COLORS, QualityDialog
 from image2image.utils.serial import (
+    SectionQuality,
     inspect_sections,
     load_serial_project,
+    read_serial_quality,
     reference_canvas,
     registration_fingerprint,
     save_serial_project,
@@ -27,6 +40,23 @@ from image2image.utils.utilities import get_cli_path
 
 if TYPE_CHECKING:
     from image2image.qt.dialog_elastix3d import ImageElastix3dWindow
+
+
+class QualityDelegate(QStyledItemDelegate):
+    """Explain the registration quality of a section in the tooltip of its cell."""
+
+    def __init__(self, panel: SerialPanel) -> None:
+        super().__init__(panel.window.table)
+        self.panel = panel
+
+    def helpEvent(
+        self, event: QHelpEvent, view: QAbstractItemView, option: QStyleOptionViewItem, index: QModelIndex
+    ) -> bool:
+        """Show the pair, its status and the reasons for it."""
+        if event.type() != QEvent.Type.ToolTip:
+            return super().helpEvent(event, view, option, index)
+        QToolTip.showText(event.globalPos(), self.panel.quality_tooltip(index.row()), view)
+        return True
 
 
 class SerialPanel:
@@ -38,6 +68,7 @@ class SerialPanel:
         self.task: Task | None = None
         self.snapshot: Path | None = None
         self.operation = ""
+        self.quality: dict[int, SectionQuality] = {}
         sections = window.takeCentralWidget()
         self.tabs = QTabWidget(window)
         self.tabs.setDocumentMode(True)
@@ -50,6 +81,15 @@ class SerialPanel:
         window.table.setToolTip(
             "Double-click the section column to set physical order. Uncheck keep to preserve an empty section."
         )
+        # The table hides these columns again whenever it is filled from empty.
+        window.table.model().hidden_columns = []
+        window.table.setColumnHidden(window.TABLE_CONFIG.quality, False)
+        window.table.model().set_categorical_colormap(
+            window.TABLE_CONFIG.quality,
+            # Pairs that were not measured stay uncolored.
+            colors={"n/a": "none", **{status: THEMES.get_theme_color(key) for status, key in STATUS_COLORS.items()}},
+        )
+        window.table.setItemDelegateForColumn(window.TABLE_CONFIG.quality, QualityDelegate(self))
         for attr in (
             "group_by_btn",
             "groups_choice",
@@ -122,9 +162,12 @@ class SerialPanel:
         self.status = hp.make_label(widget, "Add at least two sections.")
         self.status.setWordWrap(True)
         form.addRow(self.status)
+        self.quality_label = hp.make_label(widget, "", wrap=True)
+        self.quality_btn = hp.make_btn(widget, "Quality details...", func=self.show_quality)
+        form.addRow(self.quality_label)
         self.register_btn = hp.make_btn(widget, "Register sections...", func=self.start_registration)
         self.cancel_btn = hp.make_btn(widget, "Cancel processing", func=self.cancel)
-        form.addRow(hp.make_h_layout(self.register_btn, self.cancel_btn))
+        form.addRow(hp.make_h_layout(self.register_btn, self.cancel_btn, self.quality_btn))
         return widget
 
     def _make_volume_tab(self) -> QWidget:
@@ -196,6 +239,7 @@ class SerialPanel:
             return
         self._loading = True
         valid = current = False
+        self.quality = {}
         try:
             settings = self.settings
             settings.synchronize(self.window.registration)
@@ -240,6 +284,8 @@ class SerialPanel:
                 current = current and bool(
                     settings.result_dir and (Path(settings.result_dir) / "transforms.json").exists()
                 )
+                if current:
+                    self.quality = read_serial_quality(self.window.registration, settings.registered_fingerprint)
                 if self.task is None:
                     self.status.setText(
                         "Registration is current. Reconstruct in the Volume tab."
@@ -254,12 +300,65 @@ class SerialPanel:
             except (ValueError, OSError, KeyError) as exc:
                 self.status.setText(str(exc))
                 self.paths.setText("")
+            self._refresh_quality()
         finally:
             busy = self.task is not None
             self.register_btn.setEnabled(valid and not busy)
             self.reconstruct_btn.setEnabled(current and not busy)
             self.cancel_btn.setEnabled(busy)
             self._loading = False
+
+    def _refresh_quality(self) -> None:
+        """Show the status of each registered pair, and name the pairs to check."""
+        table, config = self.window.table, self.window.TABLE_CONFIG
+        for row in range(table.n_rows):
+            pair = self._pair(row)
+            status = "" if pair is None else pair.quality["status"] if pair.quality else "n/a"
+            table.set_value(config.quality, row, status)
+        weak = [
+            f"{number} -> {pair.target} ({pair.quality['status']})"
+            for number, pair in sorted(self.quality.items())
+            if pair.quality and pair.quality["status"] != "pass"
+        ]
+        n_measured = sum(pair.quality is not None for pair in self.quality.values())
+        if weak:
+            text = f"Check {len(weak)} of {n_measured} measured pairs: {', '.join(weak)}. See the quality details."
+        elif n_measured:
+            text = f"All {n_measured} measured pairs passed the registration quality checks."
+        else:
+            text = "Registration quality was not measured for these results." if self.quality else ""
+        self.quality_label.setText(text)
+        self.quality_btn.setEnabled(n_measured > 0)
+
+    def _pair(self, row: int) -> SectionQuality | None:
+        """Return the registered pair of the section in a row of the table."""
+        key = self.window.table.get_value(self.window.TABLE_CONFIG.key, row)
+        return self.quality.get(self.settings.section_numbers.get(key))
+
+    def quality_tooltip(self, row: int) -> str:
+        """Describe the registration quality of the section in a row of the table."""
+        pair = self._pair(row)
+        if pair is None:
+            return ""
+        text = f"Registered to section {pair.target}: "
+        if pair.quality is None:
+            return text + "quality was not measured"
+        return "\n- ".join([text + pair.quality["status"], *pair.quality["reasons"]])
+
+    def show_quality(self) -> None:
+        """Show every measure of the measured pairs of the current registration."""
+        dialog = QualityDialog(self.window, self.settings.result_dir)
+        # Measuring again would only update the Elastix project, not the manifest shown here.
+        dialog.measure_btn.hide()
+        dialog.populate(
+            [
+                (f"section {number}", f"section {pair.target}", pair.quality)
+                for number, pair in sorted(self.quality.items())
+                if pair.quality
+            ]
+        )
+        dialog.setWindowTitle("Serial Sections: registration quality")
+        dialog.exec_()
 
     def _snapshot(self, directory: Path) -> Path:
         snapshot = directory / f"serial-{uuid4().hex}.i2wsiprep.json"
