@@ -19,6 +19,34 @@ def compute_transform(src: np.ndarray, dst: np.ndarray, transform_type: str = "a
     return estimate_transform(transform_type, src, dst)
 
 
+def leave_one_out_errors(src: np.ndarray, dst: np.ndarray, transform_type: str = "affine") -> np.ndarray:
+    """Return the error of each point when the transform is fitted without it.
+
+    A misplaced point pulls a least-squares fit towards itself, so its ordinary residual is smaller than its real error;
+    leaving it out of the fit makes it stand out.
+    """
+    src, dst = np.asarray(src, dtype=float), np.asarray(dst, dtype=float)
+    errors = np.full(len(src), np.nan)
+    for index in range(len(src)):
+        keep = np.arange(len(src)) != index
+        transform = compute_transform(src[keep], dst[keep], transform_type)
+        errors[index] = np.linalg.norm(dst[index] - transform(src[index : index + 1])[0])
+    return errors
+
+
+def find_outliers(errors: np.ndarray, min_points: int = 8) -> np.ndarray:
+    """Return a mask of errors far above the rest (above median + 4 scaled MAD and above 3x the median).
+
+    Nothing is flagged when there are fewer than `min_points` errors, since the estimate is unreliable then.
+    """
+    errors = np.asarray(errors, dtype=float)
+    if errors.size < min_points or not np.isfinite(errors).all():
+        return np.zeros(errors.shape, dtype=bool)
+    median = np.median(errors)
+    mad = 1.4826 * np.median(np.abs(errors - median))
+    return errors > max(median + 4 * mad, 3 * median)  # type: ignore[no-any-return]
+
+
 def transform_image(moving_image: np.ndarray, transform: np.ndarray) -> np.ndarray:
     """Transform an image."""
     from skimage.transform import warp
@@ -77,7 +105,7 @@ def centered_rotation_transform(
     image_spacing: tuple[float, float],
     rotation_angle: float,
 ) -> np.ndarray:
-    """Centered rotation transform."""
+    """Rotate about the centre of pixel centres, at (size - 1) * spacing / 2."""
     angle = np.deg2rad(rotation_angle)
 
     sina = np.sin(angle)
@@ -91,7 +119,7 @@ def centered_rotation_transform(
     rot_mat[0, 1] = -sina
 
     # recenter transform
-    center_point = np.multiply(image_size, image_spacing) / 2
+    center_point = (np.asarray(image_size) - 1) * image_spacing / 2
     center_point = np.append(center_point, 0)
     translation = center_point - np.dot(rot_mat, center_point)
     rot_mat[:2, 2] = translation[:2]
@@ -104,7 +132,7 @@ def centered_flip(
     image_spacing: tuple[float, float],
     direction: str,
 ) -> np.ndarray:
-    """Centered flip transform."""
+    """Flip about the centre of pixel centres, at (size - 1) * spacing / 2."""
     angle = np.deg2rad(0)
 
     sina = np.sin(angle)
@@ -124,7 +152,7 @@ def centered_flip(
         rot_mat[1, 1] = -1
 
     # recenter transform
-    center_point = np.multiply(image_size, image_spacing) / 2
+    center_point = (np.asarray(image_size) - 1) * image_spacing / 2
     center_point = np.append(center_point, 0)
     translation = center_point - np.dot(rot_mat, center_point)
     rot_mat[:2, 2] = translation[:2]

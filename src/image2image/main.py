@@ -18,8 +18,44 @@ COLOR_LOG_FMT = (
 )
 
 AvailableTools = ty.Literal[
-    "launcher", "register", "viewer", "crop", "fusion", "convert", "merge", "wsiprep", "elastix", "valis", "runner"
+    "annotate",
+    "launcher",
+    "register",
+    "registration",
+    "fiducials",
+    "warp",
+    "viewer",
+    "crop",
+    "fusion",
+    "convert",
+    "volume",
+    "illumination",
+    "stains",
+    "merge",
+    "wsiprep",
+    "elastix",
+    "valis",
+    "runner",
+    "validate",
+    "elastix3d",
+    "serial",
 ]
+
+
+# set by the launcher on the processes it starts, so it can tell when the new window is on screen
+READY_FILE_ENV = "IMAGE2IMAGE_READY_FILE"
+
+
+def _signal_launcher_ready() -> None:
+    """Create the file the launcher waits for, then drop the variable so this app's own children do not reuse it."""
+    from pathlib import Path
+
+    ready_file = os.environ.pop(READY_FILE_ENV, None)
+    if ready_file:
+        try:
+            Path(ready_file).touch()
+        except OSError as exc:
+            logger.warning(f"Could not signal the launcher: {exc}")
 
 
 def setup_logger(
@@ -61,6 +97,13 @@ def run(
     **kwargs: ty.Any,
 ) -> None:
     """Execute command."""
+    if tool in ("registration", "fiducials"):
+        tool = "register"
+
+    from image2image.config import STATE
+
+    STATE.tool = str(tool)
+
     # disable some annoying warnings from napari
     import warnings
 
@@ -173,6 +216,15 @@ def run(
                 **kwargs,
             )
             dlg.setMinimumSize(1800, 1200)
+        elif tool == "warp":
+            from image2image.qt.dialog_warp import LandmarkWarpWindow
+
+            dlg = LandmarkWarpWindow(  # type: ignore[assignment]
+                None,
+                run_check_version=run_check_version,
+                **kwargs,
+            )
+            dlg.setMinimumSize(1800, 1200)
         elif tool == "viewer":
             from image2image.qt.dialog_viewer import ImageViewerWindow
 
@@ -209,6 +261,18 @@ def run(
                 **kwargs,
             )
             dlg.setMinimumSize(600, 400)
+        elif tool == "volume":
+            from image2image.qt.dialog_volume import ImageVolumeWindow
+
+            dlg = ImageVolumeWindow(None, run_check_version=run_check_version, **kwargs)
+        elif tool == "illumination":
+            from image2image.qt.dialog_illumination import ImageIlluminationWindow
+
+            dlg = ImageIlluminationWindow(None, run_check_version=run_check_version, **kwargs)
+        elif tool == "stains":
+            from image2image.qt.dialog_stains import ImageStainsWindow
+
+            dlg = ImageStainsWindow(None, run_check_version=run_check_version, **kwargs)
         elif tool == "merge":
             from image2image.qt.dialog_merge import ImageMergeWindow
 
@@ -218,12 +282,13 @@ def run(
                 **kwargs,
             )
             dlg.setMinimumSize(600, 400)
-        elif tool == "elastix3d":
+        elif tool in ("elastix3d", "serial"):
             from image2image.qt.dialog_elastix3d import ImageElastix3dWindow
 
             dlg = ImageElastix3dWindow(  # type: ignore[assignment]
                 None,
                 run_check_version=run_check_version,
+                serial_mode=tool == "serial",
                 **kwargs,
             )
             dlg.setMinimumSize(1200, 800)
@@ -245,6 +310,14 @@ def run(
                 **kwargs,
             )
             dlg.setMinimumSize(1200, 800)
+        elif tool == "annotate":
+            from image2image.qt.dialog_annotate import ImageAnnotationWindow
+
+            dlg = ImageAnnotationWindow(None, run_check_version=run_check_version, **kwargs)
+        elif tool == "validate":
+            from image2image.qt.dialog_validate import ImageValidationWindow
+
+            dlg = ImageValidationWindow(None, run_check_version=run_check_version, **kwargs)
         elif tool == "runner":
             from image2image.qt.dialog_runner import ImageRunnerWindow
 
@@ -292,8 +365,14 @@ def run(
         os.environ["IMAGE2IMAGE_DEV_MODE"] = "1" if dev else "0"
         time_dev = timer(since_last=True)
 
+        # tools that have no `image_path` argument of their own can still open files (e.g. from the recent list)
+        image_path = kwargs.get("image_path")
+        if image_path and tool in ("crop", "convert", "merge", "fusion") and hasattr(dlg, "open_paths"):
+            dlg.open_paths(list(image_path))
+
         # show dialog
         dlg.show()
+        _signal_launcher_ready()
         time_show = timer(since_last=True)
         with _maybe_allow_interrupt(app):
             logger.trace(

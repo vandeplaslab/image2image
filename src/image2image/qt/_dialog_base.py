@@ -16,9 +16,9 @@ from qtextra.dialogs.qt_logger import QtLoggerDialog
 from qtextra.mixins import IndicatorMixin
 from qtextra.widgets.qt_button_icon import QtThemeButton
 from qtextraplot._napari.mixins import ImageViewMixin
-from qtpy.QtCore import QProcess, Qt, Signal  # type: ignore[attr-defined]
-from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QMainWindow, QMenu, QProgressBar, QStatusBar, QWidget
+from qtpy.QtCore import QEvent, QProcess, Qt, QTimer, Signal  # type: ignore[attr-defined]
+from qtpy.QtGui import QKeyEvent, QKeySequence
+from qtpy.QtWidgets import QMainWindow, QMenu, QMenuBar, QProgressBar, QStatusBar, QWidget
 
 from image2image.config import STATE, SingleAppConfig, get_app_config
 from image2image.models.data import DataModel
@@ -27,15 +27,18 @@ from image2image.utils._appdirs import USER_LOG_DIR
 from image2image.utils.utilities import (
     MICROMETER_UNITS,
     PIXEL_UNITS,
+    get_cached_contrast_limits,
     get_colormap,
-    get_contrast_limits,
     get_next_color,
     log_exception_or_error,
 )
 
 if ty.TYPE_CHECKING:
     from image2image_io.readers import BaseReader
+    from koyo.typing import PathLike
     from qtextraplot._napari.image.wrapper import NapariImageView
+
+    from image2image.utils.recent import RecentItem
 
 KEY_EVENT_DEDUPLICATE_TIMEOUT = 0.05
 
@@ -129,7 +132,7 @@ class BasePluginMixin(ImageViewMixin):
         wrapper = model.wrapper
         if not wrapper:
             for layer in view_wrapper.layers:
-                if isinstance(layer, (Image, Shapes)):
+                if isinstance(layer, Image | Shapes):
                     if channel_names and layer.name not in channel_names:
                         continue
                     layer.visible = state
@@ -163,8 +166,8 @@ class BasePluginMixin(ImageViewMixin):
         image_layer, shape_layer, points_layer = [], [], []
 
         need_reset = len(view_wrapper.layers) == 0
-        zoom = view_wrapper.viewer.camera.zoom
-        center = view_wrapper.viewer.camera.center
+        zoom = view_wrapper.viewer.scene.camera.zoom
+        center = view_wrapper.viewer.scene.camera.center
         image_index = 0
         for _index, (name, array, reader) in enumerate(wrapper.channel_image_for_channel_names_iter(channel_list)):
             if name not in channel_list:
@@ -210,7 +213,9 @@ class BasePluginMixin(ImageViewMixin):
                     else:
                         if array is None:
                             raise ValueError(f"Failed to get array for '{name}'.")
-                        contrast_limits, contrast_limits_range = get_contrast_limits(array)
+                        contrast_limits, contrast_limits_range = get_cached_contrast_limits(
+                            (str(getattr(reader, "path", "")), name), array
+                        )
                         if any(v in name.lower() for v in ("brightfield", "bright")):
                             colormap = "gray"
                         else:
@@ -239,9 +244,9 @@ class BasePluginMixin(ImageViewMixin):
             view_wrapper.viewer.reset_view()
         else:
             if zoom:
-                view_wrapper.viewer.camera.zoom = zoom
+                view_wrapper.viewer.scene.camera.zoom = zoom
             if center:
-                view_wrapper.viewer.camera.center = center
+                view_wrapper.viewer.scene.camera.center = center
         return image_layer, shape_layer, points_layer
 
     @staticmethod
@@ -307,7 +312,9 @@ class BasePluginMixin(ImageViewMixin):
             else:
                 array = reader.get_channel_pyramid(channel_index)
                 collected_in = timer(since_last=True)
-                contrast_limits, contrast_limits_range = get_contrast_limits(array)
+                contrast_limits, contrast_limits_range = get_cached_contrast_limits(
+                    (str(getattr(reader, "path", "")), full_channel_name), array
+                )
                 if any(v in name.lower() for v in ("brightfield", "bright")):
                     colormap = "gray"
                 elif layer:
@@ -362,7 +369,7 @@ class BasePluginMixin(ImageViewMixin):
             exclude_names = []
         try:
             channel_names = model.channel_names()
-            layer_names = [layer.name for layer in view_wrapper.layers if isinstance(layer, (Image, Shapes, Points))]
+            layer_names = [layer.name for layer in view_wrapper.layers if isinstance(layer, Image | Shapes | Points)]
             for name in layer_names:
                 if (
                     name not in exclude_names
@@ -413,14 +420,14 @@ class BasePluginMixin(ImageViewMixin):
             "np": np,
         }
 
-    def _make_tools_menu(self, scalebar: bool = False, shortcut: bool = False) -> QMenu:
+    def _make_tools_menu(self, scalebar: bool = False, shortcut: bool = True) -> QMenu:
         """Make tools menu."""
         menu_tools = hp.make_menu(self, "Tools")
         if scalebar:
             hp.make_menu_item(
                 self,
                 "Show scale bar controls...",
-                "Ctrl+S",
+                "Ctrl+B",
                 menu=menu_tools,
                 icon="ruler",
                 func=self.on_show_scalebar,
@@ -451,28 +458,13 @@ class BasePluginMixin(ImageViewMixin):
         return menu_config
 
     def _make_apps_menu(self) -> QMenu:
-        # from koyo.system import IS_MAC_ARM, IS_PYINSTALLER
+        from image2image.qt._apps import GROUPS, apps_in_group
 
         menu_apps = hp.make_menu(self, "Apps")
-        menu_apps.addSection("Viewers")
-        hp.make_menu_item(self, "Open Viewer App", menu=menu_apps, func=self.on_open_viewer, icon="viewer")
-        menu_apps.addSection("Register")
-        hp.make_menu_item(self, "Open Register App", menu=menu_apps, func=self.on_open_register, icon="register")
-        hp.make_menu_item(self, "Open Elastix App", menu=menu_apps, func=self.on_open_elastix, icon="elastix")
-        hp.make_menu_item(self, "Open Valis App", menu=menu_apps, func=self.on_open_valis, icon="valis")
-        hp.make_menu_item(self, "Open Elastix/Valis Runner", menu=menu_apps, func=self.on_open_runner, icon="queue")
-        menu_apps.addSection("Utilities")
-        hp.make_menu_item(self, "Open Crop App", menu=menu_apps, func=self.on_open_crop, icon="crop")
-        hp.make_menu_item(
-            self,
-            "Open Convert App",
-            menu=menu_apps,
-            func=self.on_open_convert,
-            # disabled=STATE.allow_convert,
-            icon="convert",
-        )
-        hp.make_menu_item(self, "Open Merge App", menu=menu_apps, func=self.on_open_merge, icon="merge")
-        hp.make_menu_item(self, "Open Fusion App", menu=menu_apps, func=self.on_open_fusion, icon="fusion")
+        for group in GROUPS:
+            menu_apps.addSection(group)
+            for app in apps_in_group(group):
+                hp.make_menu_item(self, f"Open {app.title} App", menu=menu_apps, func=app.get_opener(), icon=app.icon)
         menu_apps.addSeparator()
         hp.make_menu_item(self, "Open Launcher App", menu=menu_apps, func=self.on_open_launcher, icon="launch")
         return menu_apps
@@ -542,6 +534,107 @@ class BasePluginMixin(ImageViewMixin):
         )
         return menu_help
 
+    @staticmethod
+    def on_open_launcher(*args: str) -> None:
+        """Open launcher application."""
+        create_new_window("", *args)
+
+    @staticmethod
+    def on_open_convert(*args: str) -> None:
+        """Open convert application."""
+        if not STATE.allow_convert:
+            hp.warn_pretty(
+                None,
+                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
+                "App not available on this platform.",
+            )
+            return
+        create_new_window("convert", *args)
+
+    @staticmethod
+    def on_open_volume(*args: str) -> None:
+        """Open the OME-Zarr Volume Builder application."""
+        create_new_window("volume", *args)
+
+    @staticmethod
+    def on_open_illumination(*args: str) -> None:
+        """Open the illumination and background correction application."""
+        create_new_window("illumination", *args)
+
+    @staticmethod
+    def on_open_stains(*args: str) -> None:
+        """Open stain separation and reference normalization."""
+        create_new_window("stains", *args)
+
+    @staticmethod
+    def on_open_fusion(*args: str) -> None:
+        """Open fusion application."""
+        create_new_window("fusion", *args)
+
+    @staticmethod
+    def on_open_merge(*args: str) -> None:
+        """Open merge application."""
+        create_new_window("merge", *args)
+
+    @staticmethod
+    def on_open_register(*args: str) -> None:
+        """Open the Fiducials App."""
+        create_new_window("register", *args)
+
+    @staticmethod
+    def on_open_warp(*args: str) -> None:
+        """Open the Landmark Warp App."""
+        create_new_window("warp", *args)
+
+    @staticmethod
+    def on_open_viewer(*args: str) -> None:
+        """Open viewer application."""
+        create_new_window("viewer", *args)
+
+    @staticmethod
+    def on_open_crop(*args: str) -> None:
+        """Open crop application."""
+        create_new_window("crop", *args)
+
+    @staticmethod
+    def on_open_elastix(*args: str) -> None:
+        """Open elastix application."""
+        create_new_window("elastix", *args)
+
+    @staticmethod
+    def on_open_valis(*args: str) -> None:
+        """Open valis application."""
+        if not STATE.allow_valis:
+            logger.error("image2image-valis is not installed on this machine.")
+        #     hp.warn_pretty(
+        #     None,
+        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
+        #     "App not available on this platform.",
+        # )
+        # return
+
+        create_new_window("valis", *args)
+
+    @staticmethod
+    def on_open_serial(*args: str) -> None:
+        """Open the serial-section preparation and reconstruction workflow."""
+        create_new_window("serial", *args)
+
+    @staticmethod
+    def on_open_validate(*args: str) -> None:
+        """Open independent registration validation and deformation analysis."""
+        create_new_window("validate", *args)
+
+    @staticmethod
+    def on_open_annotate(*args: str) -> None:
+        """Open the Annotation and Label Editor."""
+        create_new_window("annotate", *args)
+
+    @staticmethod
+    def on_open_runner(*args: str) -> None:
+        """Open Elastix/Valis runner application."""
+        create_new_window("runner", *args)
+
 
 class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePluginMixin):
     """Base class window for all apps."""
@@ -584,6 +677,17 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         self.logger_dlg = QtLoggerDialog(self, USER_LOG_DIR)
         self.temporary_layers: dict[str, Layer] = {}
         self._setup_config()
+
+    def event(self, event: QEvent) -> bool:
+        """Release the logger sink once the window has actually closed.
+
+        The logger dialog registers a global loguru sink that references this window, so without removing it every
+        closed window (and its napari viewers) stays alive and keeps receiving log records.
+        """
+        result = super().event(event)
+        if event.type() == QEvent.Type.Close and event.isAccepted() and hasattr(self, "logger_dlg"):
+            self.logger_dlg.close()
+        return result
 
     @staticmethod
     def _setup_config() -> None:
@@ -647,7 +751,6 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
             self, "shortcut", tooltip="Show me shortcuts", func=self.on_show_shortcuts, size_preset="small"
         )
         self.statusbar.addPermanentWidget(self.shortcuts_btn)
-        self.shortcuts_btn.hide()
 
     def _make_feedback_statusbar(self) -> None:
         from image2image.qt._dialogs._sentry import send_feedback
@@ -736,13 +839,31 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         self.setStatusBar(self.statusbar)
 
     def on_show_shortcuts(self) -> None:
-        """Show shortcuts."""
+        """Show the keyboard shortcuts of the menus (apps with more shortcuts override this)."""
+        from image2image.qt._dialogs._shortcuts import ShortcutsDialog
+
+        lines = [f"<br><b>{key}</b> - {text}" for key, text in self.menu_shortcuts()]
+        dlg = ShortcutsDialog(self)
+        dlg.set_shortcuts("<br><b>F1</b> - Open documentation in the browser.<br>" + "".join(lines))
+        dlg.show()
+
+    def menu_shortcuts(self) -> list[tuple[str, str]]:
+        """Return (key, description) for every menu action that has a keyboard shortcut."""
+        items = []
+        menubar = self.menuBar()
+        for menu_action in menubar.actions() if menubar else []:
+            menu = menu_action.menu()
+            for action in menu.actions() if menu else []:
+                key = action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+                if key and key != "F1":
+                    items.append((key, action.text().replace("&", "").rstrip(".") + "."))
+        return items
 
     def on_activate_scalebar(self) -> None:
         """Activate scalebar."""
         if self.view is None:
             raise ValueError("View is not initialized.")
-        self.view.viewer.scale_bar.visible = not self.view.viewer.scale_bar.visible
+        self.view.viewer.canvas.overlays.scale_bar.visible = not self.view.viewer.canvas.overlays.scale_bar.visible
 
     def on_show_scalebar(self) -> None:
         """Show scale bar controls for the viewer."""
@@ -785,7 +906,12 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """
         if self.allow_drop:
             hp.update_property(self.centralWidget(), "drag", True)
-            hp.call_later(self, lambda: hp.update_property(self.centralWidget(), "drag", False), 2000)
+            # child timer dies with the window, so the reset never runs on a deleted object
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: hp.update_property(self.centralWidget(), "drag", False))
+            timer.timeout.connect(timer.deleteLater)
+            timer.start(2000)
             if event.mimeData().hasUrls():
                 event.accept()
             else:
@@ -824,71 +950,89 @@ class Window(QMainWindow, IndicatorMixin, NewVersionMixin, ThemeMixin, BasePlugi
         """Save configuration file."""
         self.CONFIG.save()
 
-    @staticmethod
-    def on_open_launcher(*args: str) -> None:
-        """Open launcher application."""
-        create_new_window("", *args)
+    def open_paths(self, paths: list[PathLike]) -> bool:
+        """Load image files into this app; return False if the app has no shared image loader."""
+        widget = getattr(self, "_image_widget", None)
+        if widget is None or not hasattr(widget, "on_set_path"):
+            return False
+        widget.on_set_path(paths)
+        return True
 
-    @staticmethod
-    def on_open_convert(*args: str) -> None:
-        """Open convert application."""
-        if not STATE.allow_convert:
-            hp.warn_pretty(
-                None,
-                "Not available on Apple Silicon - there is a bug that I can't find nor fix - sorry!",
-                "App not available on this platform.",
-            )
+    def open_project(self, path: PathLike) -> bool:
+        """Load a project into this app; return False if the app cannot load projects."""
+        loader = getattr(getattr(self, "plugin", None), "_on_load_from_project", None)
+        if loader is None:
+            return False
+        loader(path)
+        return True
+
+    def setMenuBar(self, menubar: QMenuBar) -> None:  # type: ignore[override]
+        """Set the menu bar and add 'Open Recent' to its File menu."""
+        super().setMenuBar(menubar)
+        self._add_recent_menu(menubar)
+
+    def _add_recent_menu(self, menubar: QMenuBar) -> None:
+        from image2image.utils.recent import FILE_TOOLS, PROJECT_TOOLS
+
+        if STATE.tool not in FILE_TOOLS + PROJECT_TOOLS:
             return
-        create_new_window("convert", *args)
+        menu_file = next(
+            (
+                action.menu()
+                for action in menubar.actions()
+                if action.menu() is not None and action.text().replace("&", "") == "File"
+            ),
+            None,
+        )
+        if menu_file is None:
+            return
+        self.recent_menu = hp.make_menu(self, "Open Recent")
+        self.recent_menu.aboutToShow.connect(self._populate_recent_menu)
+        separator = next((action for action in menu_file.actions() if action.isSeparator()), None)
+        if separator is None:
+            menu_file.addMenu(self.recent_menu)
+        else:
+            menu_file.insertMenu(separator, self.recent_menu)
 
-    @staticmethod
-    def on_open_fusion(*args: str) -> None:
-        """Open fusion application."""
-        create_new_window("fusion", *args)
+    def _populate_recent_menu(self) -> None:
+        """Fill 'Open Recent' with this app's recent items, newest first."""
+        from image2image.utils.recent import clear_recent, format_age, recent_for_tool
 
-    @staticmethod
-    def on_open_merge(*args: str) -> None:
-        """Open merge application."""
-        create_new_window("merge", *args)
+        menu = self.recent_menu
+        menu.clear()
+        items = recent_for_tool(STATE.tool)
+        for item in items[:15]:
+            label = f"{item.name}   ({format_age(item.timestamp)})"
+            if not item.exists:
+                label += " - missing"
+            action = hp.make_menu_item(
+                self,
+                label,
+                menu=menu,
+                func=partial(self.on_open_recent, item),
+                icon="folder" if item.kind == "project" else "image",
+                disabled=not item.exists,
+            )
+            action.setToolTip(item.path)
+            action.setStatusTip(item.path)
+        if not items:
+            hp.make_menu_item(self, "No recent items", menu=menu, disabled=True)
+        menu.addSeparator()
+        hp.make_menu_item(
+            self, "Clear recent items", menu=menu, func=partial(clear_recent, STATE.tool), disabled=not items
+        )
 
-    @staticmethod
-    def on_open_register(*args: str) -> None:
-        """Open register application."""
-        create_new_window("register", *args)
+    def on_open_recent(self, item: RecentItem) -> None:
+        """Reopen a recent project or file in this app."""
+        from image2image.utils.recent import remove_recent
 
-    @staticmethod
-    def on_open_viewer(*args: str) -> None:
-        """Open viewer application."""
-        create_new_window("viewer", *args)
-
-    @staticmethod
-    def on_open_crop(*args: str) -> None:
-        """Open crop application."""
-        create_new_window("crop", *args)
-
-    @staticmethod
-    def on_open_elastix(*args: str) -> None:
-        """Open elastix application."""
-        create_new_window("elastix", *args)
-
-    @staticmethod
-    def on_open_valis(*args: str) -> None:
-        """Open valis application."""
-        if not STATE.allow_valis:
-            logger.error("Valis and/or pyvips is not installed on this machine.")
-        #     hp.warn_pretty(
-        #     None,
-        #     "Valis and/or pyvips is not installed on this machine. This app is not available, sorry!",
-        #     "App not available on this platform.",
-        # )
-        # return
-
-        create_new_window("valis", *args)
-
-    @staticmethod
-    def on_open_runner(*args: str) -> None:
-        """Open Elastix/Valis runner application."""
-        create_new_window("runner", *args)
+        if not item.exists:
+            remove_recent(item.path, item.tool)
+            hp.toast(self, "Not found", f"'{item.path}' no longer exists.", icon="error", position="top_left")
+            return
+        opened = self.open_project(item.path) if item.kind == "project" else self.open_paths([item.path])
+        if not opened:
+            hp.toast(self, "Cannot open", f"This app cannot open '{item.name}'.", icon="error", position="top_left")
 
 
 def create_new_window(plugin: str, *extra_args: ty.Any) -> None:
@@ -920,7 +1064,11 @@ def create_new_window(plugin: str, *extra_args: ty.Any) -> None:
     if extra_args:
         for arg in extra_args:
             if isinstance(arg, str):
-                arguments.append(pad_str(arg))
+                # only the Windows command line needs quotes; setArguments passes each value through unchanged
+                if arg.startswith("-") or not IS_WIN:
+                    arguments.append(arg)
+                else:
+                    arguments.append(pad_str(arg))
     logger.trace(f"Executing {program} {' '.join(arguments)}...")
     if IS_WIN and hasattr(process, "setNativeArguments"):
         process.setNativeArguments(" ".join(arguments))

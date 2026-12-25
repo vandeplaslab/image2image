@@ -12,6 +12,7 @@ from pydantic import Field, field_validator
 
 from image2image.config import get_elastix3d_config
 from image2image.models.base import BaseModel
+from image2image.models.serial import SerialSettings
 from image2image.models.utilities import _get_paths, _read_config_from_file
 from image2image.utils.transform import combined_transform
 
@@ -119,6 +120,7 @@ class RegistrationImage(BaseModel):
             self.translate_x,
             self.translate_y,
             self.flip_lr,
+            "",  # registration quality, only known to the Serial Sections app
         ]
 
     def to_dict(self) -> dict:
@@ -241,7 +243,6 @@ class RegistrationGroup(BaseModel):
         #     raise ValueError("Cannot register a single image")
 
         # create ElastixReg object
-        path = Path(output_dir) / f"{name}.wsireg"
         obj = ElastixReg(name=name, output_dir=output_dir, cache=True, merge=True)
         for index, key in index_to_image.items():
             image = registration.images[key]
@@ -326,7 +327,7 @@ class RegistrationGroup(BaseModel):
             raise ValueError("Invalid registration")
         # save the registration
         obj.save()
-        return path
+        return obj.project_dir
 
     def to_preview(
         self, registration: "Registration", prefix: str = "c", index_mode: str = "auto", target_mode: str = "sequential"
@@ -597,6 +598,7 @@ class Registration(BaseModel):
 
     images: dict[str, RegistrationImage] = Field(default_factory=dict, title="Images")
     groups: dict[int, RegistrationGroup] = Field(default_factory=dict, title="Groups")
+    serial: SerialSettings | None = None
 
     def regroup(self) -> None:
         """Create groups based on the group_id attribute.
@@ -625,6 +627,7 @@ class Registration(BaseModel):
             "tool": "wsiprep",
             "images": {key: image.to_dict() for key, image in self.images.items()},
             "groups": {key: group.to_dict() for key, group in self.groups.items()},
+            **({"serial": self.serial.model_dump(mode="json", exclude_none=True)} if self.serial is not None else {}),
         }
 
     def is_valid(self) -> bool:
@@ -734,7 +737,6 @@ class Registration(BaseModel):
             export_mode = "Export with mask + affine initialization"
 
         # create iwsireg object
-        path = Path(output_dir) / f"{name}.wsireg"
         obj = ElastixReg(name=name, output_dir=output_dir, cache=True, merge=True)
 
         for group_index, group in enumerate(self.groups.values()):
@@ -813,7 +815,7 @@ class Registration(BaseModel):
             raise ValueError("Invalid registration")
         # save the registration
         obj.save()
-        return path
+        return obj.project_dir
 
 
 def load_from_file(path: PathLike, validate_paths: bool = True) -> tuple[list[Path], list[Path], dict]:

@@ -47,10 +47,13 @@ It normally works in three steps:
 
 You can specify a `reference` which will be the image to which all other images are registered to. If reference is left empty (or set to `None`) then then reference is automatically determined based on image similarity.
 
-You can specify the `Feature detector` and `Feature matcher` to be used. These are the algorithms that will be used to detect and match the fiducial markers between images. 
-The `gms` feature matcher often fails to work properly, so it's recommended to use `ransac` instead.
+You can specify the `Feature detector` and `Feature matcher` to be used. These are the algorithms that will be used to detect and match the fiducial markers between images.
+`ransac` and `gms` filter the matches of the feature detector, while `lightglue_disk`, `lightglue_dedode` and `superglue` match the images again with a neural network.
+The `disk` and `dedode` detectors, the LightGlue and SuperGlue matchers and the `raft` non-rigid method need `torch` and are only listed when it is installed (`image2image-reg[valis-torch]`).
+SuperGlue also needs a clone of SuperGluePretrainedNetwork, set in the `VALIS_SUPERGLUE_PATH` environment variable.
 
-You can optioanlly disable the `non-rigid` and `micro` registration. These are the two last steps of the registration process. Disabling them will speed-up the registration process, but might result in a less accurate registration.
+You can optionally disable the `non-rigid` and `micro` registration. These are the two last steps of the registration process. Disabling them will speed-up the registration process, but might result in a less accurate registration.
+The `Non-rigid method` can be `deepflow` (default), `elastix` (B-spline) or `raft`.
 
 The `fraction` parameter controls what fraction of the image will be used for the final registration. If this value is large, it will take much longer, however, it might result in a better registration.
 

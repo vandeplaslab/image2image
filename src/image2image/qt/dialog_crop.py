@@ -20,7 +20,7 @@ from qtextra.utils.utilities import connect
 from qtextra.widgets.qt_label_icon import QtPulsingAttentionLabel
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QKeyEvent
-from qtpy.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QSplitter, QWidget
 from superqt import ensure_main_thread
 from superqt.utils import GeneratorWorker, create_worker
 
@@ -268,31 +268,23 @@ class ImageCropWindow(SingleViewerMixin):
         if regions:
             ih.warn_if_uint8(self)
 
-            for _ in export_mask_regions(
-                self.data_model,
+            self.worker_mask = create_worker(
+                export_mask_regions,
+                data_model=self.data_model,
                 output_dir=output_dir_,
                 regions=regions,
                 tile_size=self.CONFIG.tile_size,
                 as_uint8=self.CONFIG.as_uint8,
-            ):
-                pass
-            # self.worker_crop = create_worker(
-            #     export_mask_regions,
-            #     data_model=self.data_model,
-            #     output_dir=Path(output_dir_),
-            #     regions=regions,
-            #     tile_size=self.CONFIG.tile_size,
-            #     as_uint8=self.CONFIG.as_uint8,
-            #     _start_thread=True,
-            #     _connect={
-            #         "aborted": partial(self._on_aborted_mask, which="mask"),
-            #         "finished": partial(self._on_finished_mask, which="mask"),
-            #         "yielded": self._on_export_mask_yield,
-            #         "errored": self._on_export_crop_or_mask_error,
-            #     },
-            # )
-            # hp.disable_widgets(self.mask_btn.active_btn, disabled=True)
-            # self.mask_btn.active = True
+                _start_thread=True,
+                _connect={
+                    "aborted": partial(self._on_aborted_mask, which="mask"),
+                    "finished": partial(self._on_finished_mask, which="mask"),
+                    "yielded": self._on_export_mask_yield,
+                    "errored": self._on_export_crop_or_mask_error,
+                },
+            )
+            hp.disable_widgets(self.mask_btn.active_btn, disabled=True)
+            self.mask_btn.active = True
 
     @ensure_main_thread()
     def _on_export_mask_yield(self, args: tuple[Path, int, int]) -> None:
@@ -332,7 +324,7 @@ class ImageCropWindow(SingleViewerMixin):
     def _on_finished_mask(self, which: str) -> None:
         """Failed exporting of the CSV."""
         if which == "preview":
-            self.worker_preview_crop = None
+            self.worker_preview_mask = None
             btn = self.preview_mask_btn
         else:
             self.worker_mask = None
@@ -400,16 +392,17 @@ class ImageCropWindow(SingleViewerMixin):
         btn.active = False
 
     def on_cancel(self, which: str) -> None:
-        """Cancel cropping."""
-        if which == "preview" and self.worker_preview_crop:
-            self.worker_preview_crop.quit()
-            logger.trace("Requested aborting of the preview process.")
-        elif which == "preview_crop" and self.worker_crop:
-            self.worker_crop.quit()
-            logger.trace("Requested aborting of the crop process.")
-        elif which == "preview_mask" and self.worker_mask:
-            self.worker_mask.quit()
-            logger.trace("Requested aborting of the crop process.")
+        """Cancel the preview or export task named by `which`."""
+        workers = {
+            "preview_crop": self.worker_preview_crop,
+            "crop": self.worker_crop,
+            "preview_mask": self.worker_preview_mask,
+            "mask": self.worker_mask,
+        }
+        worker = workers.get(which)
+        if worker:
+            worker.quit()
+            logger.trace(f"Requested aborting of the '{which}' task.")
 
     def on_export_crop(self) -> None:
         """Save data."""
@@ -563,14 +556,12 @@ class ImageCropWindow(SingleViewerMixin):
             copy_layer_spatial_calibration(layer, image_layers[0])
         return layer
 
-    def _setup_ui(self):
+    def _setup_ui(self) -> None:
         """Create panel."""
         settings_widget = QWidget(self)
-        settings_widget.setMinimumWidth(400)
-        settings_widget.setMaximumWidth(400)
 
         self.view = self._make_image_view(
-            self, add_toolbars=False, allow_extraction=False, disable_controls=True, disable_new_layers=True
+            self, add_toolbars=True, allow_extraction=False, disable_controls=True, disable_new_layers=True
         )
         self.view.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
         self._image_widget = LoadWidget(
@@ -733,17 +724,13 @@ class ImageCropWindow(SingleViewerMixin):
         side_layout.addRow(self.view.widget.layers)
         side_layout.addRow(self.view.widget.viewerButtons)
 
-        widget = QWidget()  # noqa
-        self.setCentralWidget(widget)
-        layout = QHBoxLayout()
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(settings_widget)
-
-        main_layout = QVBoxLayout(widget)
-        main_layout.setSpacing(0)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.addLayout(layout, stretch=True)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(settings_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
+        self.setCentralWidget(splitter)
 
         # extra settings
         self._make_menu()

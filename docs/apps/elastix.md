@@ -129,7 +129,8 @@ Also, you can view the commands that are being executed for each task.
 
 ## Project structure
 
-Elastix projects are saved into a `<your project name>.wsireg` folders that contain several sub-folders that should maintaiance and keeping track of your registration process.
+New Elastix projects are saved in `<project name>.elastix` folders by default. Existing `.wsireg` folders can still
+be opened and saved in Image2Image.
 
 The folder normally contains the following sub-folders:
 

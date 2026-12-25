@@ -126,7 +126,7 @@ class GuessDialog(QtFramelessTool):
         if self.zoom_in.isChecked():
             y, x = contour[point_index]
             parent.view_moving.camera.center = (x, y, 0)
-            parent.view_moving.viewer.camera.zoom = (
+            parent.view_moving.viewer.scene.camera.zoom = (
                 parent.CONFIG.zoom_factor * parent.transform_model.moving_to_fixed_ratio * 0.05
             )
         self.fixed_point_set = None

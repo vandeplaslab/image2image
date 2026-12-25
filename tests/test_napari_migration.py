@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import typing as ty
 import warnings
+from collections import defaultdict
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
+from image2image_reg.models import Modality, Preprocessing
 from napari._qt.layer_controls.qt_shapes_controls import QtShapesControls
 from napari.layers import Image, Labels, Layer, Points, Shapes
 from napari.utils._units import get_unit_registry
@@ -16,6 +19,7 @@ from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from image2image.qt._dialog_base import BasePluginMixin
 from image2image.qt._dialog_mixins import SingleViewerPluginMixin
+from image2image.qt._wsi._mask import CropDialog, MaskDialog
 from image2image.qt.dialog_register import ImageRegistrationPlugin
 from image2image.utils.utilities import (
     MICROMETER_UNITS,
@@ -114,6 +118,10 @@ class RegistrationLayerHarness:
     @staticmethod
     def on_predict(*_args) -> None:
         """Receive point-add events during setup."""
+
+    @staticmethod
+    def _on_points_changed(*_args) -> None:
+        """Receive layer data events for the undo history."""
 
 
 def _unit_names(layer: Layer) -> tuple[str, ...]:
@@ -235,3 +243,55 @@ def test_mixed_resolution_layers_align_in_world_coordinates() -> None:
     low_resolution = Image(np.zeros((4, 4)), scale=(2.0, 2.0), units=MICROMETER_UNITS)
 
     np.testing.assert_array_equal(high_resolution.data_to_world((8, 8)), low_resolution.data_to_world((2, 2)))
+
+
+@pytest.mark.parametrize("dialog_cls", [MaskDialog, CropDialog])
+def test_elastix_polygon_mask_matches_the_drawn_region_on_a_scaled_preview(
+    dialog_cls: type[MaskDialog | CropDialog],
+) -> None:
+    """Saving and loading a mask or crop should preserve its position at any preview scale."""
+    viewer = Viewer()
+    viewer.add_image(np.zeros((32, 24)), scale=(8, 8), units=MICROMETER_UNITS)
+
+    class MaskDialogHarness:
+        """Use real napari layers without creating a Qt canvas."""
+
+        MASK_NAME = dialog_cls.MASK_NAME
+        MASK_OR_CROP = dialog_cls.MASK_OR_CROP
+        MAX_SHAPES = dialog_cls.MAX_SHAPES
+        mask_layer = dialog_cls.mask_layer
+        _get_crop_area_for_index = dialog_cls._get_crop_area_for_index
+        _transform_to_preprocessing = dialog_cls._transform_to_preprocessing
+        evt_mask = SimpleNamespace(emit=lambda _modality: None)
+        evt_preview_transform_preprocessing = SimpleNamespace(emit=lambda _modality, _preprocessing: None)
+        view = SimpleNamespace(
+            viewer=viewer,
+            layers=viewer.layers,
+            widget=SimpleNamespace(canvas=SimpleNamespace(layer_to_visual=defaultdict(SimpleNamespace))),
+            get_layers_of_type=lambda layer_type: [layer for layer in viewer.layers if isinstance(layer, layer_type)],
+            select_one_layer=lambda layer: setattr(viewer.layers.selection, "active", layer),
+        )
+        reader = SimpleNamespace(resolution=0.5, inv_resolution=2.0)
+        wrapper = SimpleNamespace(get_reader_for_path=lambda _path: MaskDialogHarness.reader)
+        _parent = SimpleNamespace(data_model=SimpleNamespace(get_wrapper=lambda: MaskDialogHarness.wrapper))
+
+        def on_update_crop_from_canvas(self, _event: ty.Any) -> None:
+            """Receive canvas events while drawing the test mask."""
+
+    dialog = MaskDialogHarness()
+    modality = Modality(name="mask", path="test.tif", pixel_size=0.5, preprocessing=Preprocessing())
+    layer = dialog.mask_layer
+    drawn_yx = np.array([[32, 16], [32, 48], [96, 48], [96, 16]])
+    layer.add_polygons(np.array([layer.world_to_data(vertex) for vertex in drawn_yx]))
+
+    dialog_cls.on_associate_mask_with_modality(dialog, modality)
+
+    # masks are stored in full-resolution pixels, crops in micrometers
+    polygon = getattr(modality.preprocessing, f"{dialog_cls.MASK_OR_CROP}_polygon")
+    assert polygon is not None
+    expected_xy = drawn_yx[:, ::-1] / (modality.pixel_size if dialog_cls is MaskDialog else 1.0)
+    np.testing.assert_array_equal(polygon.xy[0], expected_xy)
+    restored = dialog_cls._transform_from_preprocessing(dialog, modality)
+    layer.data = restored
+    np.testing.assert_array_equal([layer.data_to_world(vertex) for vertex in layer.data[0]], drawn_yx)
+    assert _unit_names(layer) == ("micrometer", "micrometer")

@@ -6,30 +6,38 @@ import typing as ty
 from pathlib import Path
 
 import qtextra.helpers as hp
-import qtextra.queue.cli_queue as _q
 from image2image_io.config import CONFIG as READER_CONFIG
 from koyo.secret import hash_parameters
-from koyo.timer import MeasureTimer
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.config import THEMES
 from qtextra.queue.queue_widget import QUEUE
 from qtextra.queue.task import Task
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QWidget
+from qtpy.QtWidgets import QComboBox, QWidget
 
 from image2image import __version__
 from image2image.config import STATE, ValisConfig, get_valis_config
-from image2image.enums import ALLOWED_VALIS_FORMATS
+from image2image.enums import ALLOWED_VALIS_FORMATS, ELASTIX_PROJECT_SUFFIX, ELASTIX_PROJECT_SUFFIXES
 from image2image.qt._dialog_wsi import ImageWsiPluginWidget, ImageWsiWindow
 from image2image.qt._dialogs._select import LoadWidget
 from image2image.qt._wsi._list import QtModalityList
-from image2image.utils.utilities import MICROMETER_UNITS, get_i2reg_path, pad_str
+from image2image.utils.recent import add_recent
+from image2image.utils.utilities import get_i2reg_path, pad_str
 from image2image.utils.valis import guess_preprocessing
 
 if ty.TYPE_CHECKING:
+    import numpy as np
+    from image2image_io.readers import BaseReader
     from image2image_reg.models import Modality, Preprocessing
     from image2image_reg.workflows.valis import ValisReg
+
+
+def _set_choice(combo: QComboBox, value: str) -> None:
+    """Select `value`, adding it first when it is not listed (e.g. a torch method), so saving keeps it."""
+    if combo.findText(value) == -1:
+        combo.addItem(value)
+    combo.setCurrentText(value)
 
 
 def make_registration_task(
@@ -44,6 +52,7 @@ def make_registration_task(
     clip: str = "remove",
     with_i2reg: bool = True,
     cli_command_func: ty.Callable | None = get_i2reg_path,
+    write_native: bool = False,
 ) -> Task:
     """Make registration task."""
     if cli_command_func is None:
@@ -52,14 +61,19 @@ def make_registration_task(
         project_dir=project.project_dir,
         write_transformed=write_transformed,
         write_not_registered=write_not_registered,
+        write_attached=write_attached,
         write_merged=write_merged,
+        remove_merged=remove_merged,
         as_uint8=as_uint8,
         rename=rename,
+        clip=clip,
+        write_native=write_native,
     )
 
+    program = cli_command_func() if with_i2reg else "i2reg"
     commands = []
     register_command = [
-        cli_command_func() if with_i2reg else "i2reg",
+        program,
         "--no_color",
         "--debug",
         "valis",
@@ -71,7 +85,7 @@ def make_registration_task(
     commands.append(register_command)
     if any([write_attached, write_transformed, write_not_registered, write_merged]):
         write_command = [
-            cli_command_func(),
+            program,
             "--no_color",
             "--debug",
             "valis",
@@ -87,6 +101,9 @@ def make_registration_task(
             "--rename" if rename else "--no_rename",
             "--clip",
             pad_str(clip),
+            "--native_resolution" if write_native else "--no_native_resolution",
+            # files of an earlier export could have been written with other options
+            "--overwrite",
         ]
         commands.append(write_command)
     return Task(
@@ -114,7 +131,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
 
     def __init__(self, parent: QWidget | None, project_dir: PathLike | None = None, **_kwargs):
         self.CONFIG: ValisConfig = get_valis_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
         if self.CONFIG.first_time:
@@ -136,7 +153,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         remove_merged: bool = False,
         as_uint8: bool = False,
         rename: bool = False,
+        clip: str = "remove",
         with_i2reg: bool = True,
+        cli_command_func: ty.Callable | None = get_i2reg_path,
+        write_native: bool = False,
         **_kwargs: ty.Any,
     ) -> Task:
         """Make registration task."""
@@ -149,7 +169,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             remove_merged=remove_merged,
             as_uint8=as_uint8,
             rename=rename,
+            clip=clip,
             with_i2reg=with_i2reg,
+            cli_command_func=cli_command_func,
+            write_native=write_native,
         )
 
     @property
@@ -180,20 +203,28 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         connect(self.modality_list.evt_hide_others, self.on_hide_modalities, state=state)
         connect(self.modality_list.evt_preview_preprocessing, self.on_preview, state=state)
         connect(self.modality_list.evt_preview_transform_preprocessing, self.on_preview, state=state)
-        connect(self.modality_list.evt_show, self.on_show_or_hide_modality, state=state)
+        connect(self.modality_list.evt_show, self.on_show_modality, state=state)
         connect(self.modality_list.evt_resolution, self.on_update_resolution_from_list, state=state)
-        connect(self.modality_list.evt_set_preprocessing, self.on_update_preprocessing_of_modality, state=state)
         connect(self.modality_list.evt_color, self.on_update_colormap, state=state)
         connect(self.modality_list.evt_preprocessing_close, self.on_preview_close, state=state)
 
         connect(QUEUE.evt_errored, self.on_registration_finished, state=state)
         connect(QUEUE.evt_finished, self.on_registration_finished, state=state)
-        connect(QUEUE.evt_started, lambda _: self.spinner.show(), state=state)
+        connect(QUEUE.evt_started, self._on_queue_started, state=state)
         connect(QUEUE.evt_empty, self.spinner.hide, state=state)
+
+    def _on_queue_started(self, _task: ty.Any = None) -> None:
+        """Show the spinner when a queued task starts.
+
+        A bound method (rather than a lambda) lets Qt drop the connection to the global queue when the window is
+        destroyed, so later tasks never touch a deleted spinner.
+        """
+        self.spinner.show()
 
     def _setup_ui(self):
         """Create panel."""
-        from image2image_reg.enums import ValisDetectorMethod, ValisMatcherMethod
+        from image2image_reg.enums import ValisDetectorMethod, ValisMatcherMethod, ValisNonRigidMethod
+        from image2image_reg.valis.utilities import available_options
 
         self._setup_statusbar_widgets()
         self.view = self._make_image_view(
@@ -233,17 +264,19 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             func=self.on_set_reference,
         )
 
+        # methods that need torch (DISK, DeDoDe, LightGlue, SuperGlue, RAFT) are only listed when it is installed
         self.feature_choice = hp.make_combobox(
             self,
-            ty.get_args(ValisDetectorMethod),
+            available_options(ty.get_args(ValisDetectorMethod)),
             tooltip="Feature detection method when performing feature matching between adjacent images.",
             value=self.CONFIG.feature_detector,
         )
         self.matcher_choice = hp.make_combobox(
             self,
-            ty.get_args(ValisMatcherMethod),
-            tooltip="Feature matching method when performing feature matching between adjacent images.",
-            value=self.CONFIG.feature_matcher,
+            available_options(ty.get_args(ValisMatcherMethod)),
+            tooltip="Feature matching method when performing feature matching between adjacent images. 'ransac' and"
+            " 'gms' filter the matches of the feature detector; the other methods match the images again.",
+            value=self.CONFIG.feature_matcher.lower(),
         )
         self.reflection_check = hp.make_checkbox(
             self,
@@ -257,7 +290,15 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             "",
             tooltip="Perform non-rigid registration (using deformable field).",
             value=self.CONFIG.allow_non_rigid,
+            func=self._on_toggle_non_rigid,
         )
+        self.non_rigid_choice = hp.make_combobox(
+            self,
+            available_options(ty.get_args(ValisNonRigidMethod)),
+            tooltip="Non-rigid registration method.",
+            value=self.CONFIG.non_rigid_method,
+        )
+        self._on_toggle_non_rigid()
         self.micro_check = hp.make_checkbox(
             self,
             "",
@@ -313,6 +354,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         self.registration_settings.addRow(hp.make_label(self, "Feature matcher"), self.matcher_choice)
         self.registration_settings.addRow(hp.make_label(self, "Check for reflection"), self.reflection_check)
         self.registration_settings.addRow(hp.make_label(self, "Non-rigid registration"), self.non_rigid_check)
+        self.registration_settings.addRow(hp.make_label(self, "Non-rigid method"), self.non_rigid_choice)
         self.registration_settings.addRow(hp.make_label(self, "Refine registration"), self.micro_check)
         self.registration_settings.addRow(hp.make_label(self, "Fraction"), self.micro_fraction)
         side_layout.addRow(self.registration_settings)
@@ -332,6 +374,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         layout.addWidget(self.view.widget, stretch=True)
         layout.addWidget(hp.make_v_line())
         layout.addWidget(side_widget)
+
+    def _on_toggle_non_rigid(self, _: ty.Any = None) -> None:
+        """Enable the non-rigid method only when non-rigid registration is enabled."""
+        self.non_rigid_choice.setEnabled(self.non_rigid_check.isChecked())
 
     def on_set_reference(self) -> None:
         """Set reference on the model."""
@@ -355,7 +401,10 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         self.registration_model.merge_images = self.write_merged_check.isChecked()
         self.registration_model.name = name
         self.registration_model.output_dir = output_dir
-        if self.registration_model.project_dir.with_suffix(".wsireg").exists() and not hp.confirm(
+        project_dir = Path(output_dir) / name
+        if project_dir.suffix not in ELASTIX_PROJECT_SUFFIXES:
+            project_dir = project_dir.with_suffix(ELASTIX_PROJECT_SUFFIX)
+        if project_dir.exists() and not hp.confirm(
             self, f"Project <b>{self.registration_model.name}</b> already exists.<br><b>Overwrite?</b>"
         ):
             return
@@ -412,21 +461,26 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             try:
                 project = ValisReg.from_path(path_.parent if path_.is_file() else path_)
                 if project:
+                    # close open images while the old model is still active, so they are not removed from (or
+                    # mixed into) the newly loaded project
+                    if not self._close_images_before_loading_project():
+                        return
                     self._registration_model = project
+                    add_recent(project.project_dir, "valis", "project")
                     self.output_dir = project.output_dir
                     self.name_label.setText(project.name)
-                    self.feature_choice.setCurrentText(project.feature_detector)
-                    self.matcher_choice.setCurrentText(project.feature_matcher.lower())
+                    _set_choice(self.feature_choice, project.feature_detector)
+                    _set_choice(self.matcher_choice, project.feature_matcher.lower())
                     self.reflection_check.setChecked(project.check_for_reflections)
                     self.non_rigid_check.setChecked(project.non_rigid_registration)
+                    _set_choice(self.non_rigid_choice, project.non_rigid_method)
                     self.micro_check.setChecked(project.micro_registration)
                     self.micro_fraction.setValue(project.micro_registration_fraction)
-                    self._image_widget.on_close_dataset()
                     paths = [modality.path for modality in project.modalities.values()]
                     if paths:
                         self._image_widget.on_set_path(paths)
-            except ValueError:
-                logger.exception(f"Could not load project from {path_}")
+            except (OSError, KeyError, ValueError) as exc:
+                self._notify_project_load_failed(path_, exc)
 
     def _validate(self) -> None:
         """Validate project."""
@@ -478,6 +532,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
                 if reader and self.registration_model.has_modality(path=reader.path):
                     modality = self.registration_model.remove_modality(path=reader.path)
                     if modality:
+                        self._cancel_image_job(modality)
                         self.view.remove_layer(modality.name)
                         self.view.remove_layer(f"{modality.name} (preview)")
         # Populate table
@@ -518,14 +573,16 @@ class ImageValisPlugin(ImageWsiPluginWidget):
             allow_micro=self.micro_check.isChecked(),
             micro_fraction=self.micro_fraction.value(),
             allow_non_rigid=self.non_rigid_check.isChecked(),
+            non_rigid_method=self.non_rigid_choice.currentText(),
         )
         self.registration_model.check_for_reflections = self.CONFIG.check_reflection
         self.registration_model.micro_registration = self.CONFIG.allow_micro
         self.registration_model.micro_registration_fraction = self.CONFIG.micro_fraction
         self.registration_model.non_rigid_registration = self.CONFIG.allow_non_rigid
+        self.registration_model.non_rigid_method = self.CONFIG.non_rigid_method
         # set detector and matcher method
         self.registration_model.feature_detector = self.CONFIG.feature_detector
-        self.registration_model.feature_matcher = self.CONFIG.feature_matcher.upper()
+        self.registration_model.feature_matcher = self.CONFIG.feature_matcher
 
         # set reference
         reference = self.reference_choice.currentText()
@@ -536,6 +593,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         ):
             return None
         path = self.registration_model.save()
+        add_recent(self.registration_model.project_dir, "valis", "project")
         logger.trace(f"Saved project to {self.registration_model.project_dir}")
         return path
 
@@ -544,6 +602,7 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         if self.registration_model and (
             force or hp.confirm(self, "Are you sure you want to close the project?", "Close project?")
         ):
+            self._cancel_all_image_jobs()
             self._registration_model = None
             # self.registration_model.set_reference(None)
             self.name_label.setText("")
@@ -581,93 +640,23 @@ class ImageValisPlugin(ImageWsiPluginWidget):
         self.populate_reference_list()
         logger.trace(f"Updated modality name: {old_name} -> {modality.name}")
 
-    def on_show_or_hide_modality(self, modality: Modality, state: bool) -> None:
-        """Show or hide modality."""
-        layer = self.view.get_layer(modality.name)
-        if layer:
-            layer.visible = state
-        elif not layer and state:
-            self.on_show_modality(modality, state=state)
-        logger.trace(f"Show/hide modality: {modality.name} -> {state}")
+    def _get_pyramid(self) -> int:
+        """Pyramid level at which images are shown (Valis always uses the smallest one)."""
+        return -1
 
-    def on_show_modality(self, modality: Modality, state: bool = True, overwrite: bool = False) -> None:
-        """Preview image."""
+    def _read_and_preprocess(
+        self, reader: BaseReader, pyramid: int, preprocessing: Preprocessing
+    ) -> tuple[np.ndarray, tuple[float, float]]:
+        """Read and preprocess an image, returning the image and its scale."""
         from image2image_reg.utils.preprocessing import preprocess_preview_valis
 
-        pyramid = -1
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                reader.resolution = modality.pixel_size
-                scale = reader.scale_for_pyramid(pyramid)
-                layer = self.view.get_layer(modality.name)
-                preprocessing_hash = self._get_preprocessing_hash(modality, pyramid=pyramid)
-                # no need to re-process if the layer is already there
-                if layer and layer.metadata.get("preview_hash") == preprocessing_hash and not overwrite:
-                    layer.visible = state
-                    return
-
-                if self.use_preview_check.isChecked():
-                    image = preprocess_preview_valis(
-                        reader.pyramid[pyramid], reader.is_rgb, scale[0], modality.preprocessing
-                    )
-                else:
-                    image = reader.get_channel(0, pyramid)
-                widget = self.modality_list.get_widget_for_modality(modality)
-                colormap = "gray" if widget is None else widget.colormap
-                if overwrite and layer:
-                    self.view.remove_layer(modality.name)
-                if not state:
-                    if layer:
-                        layer.visible = state
-                else:
-                    self.view.add_image(
-                        image,
-                        name=modality.name,
-                        scale=scale,
-                        units=MICROMETER_UNITS,
-                        blending="additive",
-                        colormap=colormap,
-                        metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                        visible=state,
-                    )
-                logger.trace(f"Processed image {modality.name} in {timer()} with {pyramid} pyramid level")
-
-    def on_preview(self, modality: Modality, preprocessing: Preprocessing | None = None) -> None:
-        """Preview image."""
-        from image2image_reg.utils.preprocessing import preprocess_preview_valis
-
-        if preprocessing is None:
-            preprocessing = modality.preprocessing
-
-        pyramid = -1
-        preprocessing_hash = self._get_preprocessing_hash(modality, preprocessing, pyramid=pyramid)
-
-        wrapper = self.data_model.get_wrapper()
-        if wrapper:
-            layer = self.view.get_layer(modality.name)
-            if layer and layer.rgb:
-                self.view.remove_layer(modality.name)
-
-            widget = self.modality_list.get_widget_for_modality(modality)
-            colormap = "gray" if widget is None else widget.colormap
-            with MeasureTimer() as timer:
-                reader = wrapper.get_reader_for_path(modality.path)
-                scale = reader.scale_for_pyramid(pyramid)
-                image = preprocess_preview_valis(reader.pyramid[pyramid], reader.is_rgb, scale[0], preprocessing)
-                self.view.add_image(
-                    image,
-                    name=modality.name,
-                    scale=scale,
-                    units=MICROMETER_UNITS,
-                    blending="additive",
-                    colormap=colormap,
-                    metadata={"key": reader.key, "preview_hash": preprocessing_hash},
-                )
-            logger.trace(
-                f"Processed image {modality.name} for preview in {timer()} at {pyramid} pyramid level ({image.shape})"
-            )
+        image, scale = self._read_image(reader, pyramid)
+        result = preprocess_preview_valis(image, reader.is_rgb, scale[0], preprocessing)
+        # some Valis preprocessors only return the image, others also return the (downsampled) resolution
+        if isinstance(result, tuple):
+            image, resolution = result
+            return image, (resolution, resolution)
+        return result, scale
 
     def on_show_tutorial(self) -> None:
         """Quick tutorial."""
@@ -696,7 +685,7 @@ class ImageValisWindow(ImageWsiWindow):
         **_kwargs: ty.Any,
     ):
         self.CONFIG = get_valis_config()
-        _q.N_PARALLEL = self.CONFIG.n_parallel
+        QUEUE.n_parallel = self.CONFIG.n_parallel
         super().__init__(parent, run_check_version=run_check_version, project_dir=project_dir)
         self.WINDOW_CONSOLE_ARGS = (("view", "viewer"), "data_model", ("data_model", "wrapper"), "registration_model")
 

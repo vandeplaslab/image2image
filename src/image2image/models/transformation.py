@@ -1,6 +1,5 @@
 """Transformation model."""
 
-import typing as ty
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -17,14 +16,14 @@ from image2image.models.utilities import _get_paths, _read_config_from_file
 
 I2R_METADATA = tuple[
     str,
-    ty.Optional[list[Path]],
-    ty.Optional[list[Path]],
-    ty.Optional[np.ndarray],
+    list[Path] | None,
+    list[Path] | None,
+    np.ndarray | None,
     float,
     dict[str, dict],
-    ty.Optional[list[Path]],
-    ty.Optional[list[Path]],
-    ty.Optional[np.ndarray],
+    list[Path] | None,
+    list[Path] | None,
+    np.ndarray | None,
     float,
     dict[str, dict],
 ]
@@ -36,19 +35,19 @@ class Transformation(BaseModel):
     """Temporary object that holds transformation information."""
 
     # Transformation object
-    transform: ty.Optional[ProjectiveTransform] = None
+    transform: ProjectiveTransform | None = None
     # Type of transformation
     transformation_type: str = "affine"
     # Path to the image
-    fixed_model: ty.Optional[DataModel] = None
-    moving_model: ty.Optional[DataModel] = None
+    fixed_model: DataModel | None = None
+    moving_model: DataModel | None = None
     # Date when the registration was created
-    time_created: ty.Optional[datetime] = None
+    time_created: datetime | None = None
     # Arrays of fixed and moving points
-    fixed_points: ty.Optional[np.ndarray] = None
-    moving_points: ty.Optional[np.ndarray] = None
+    fixed_points: np.ndarray | None = None
+    moving_points: np.ndarray | None = None
     # affine model
-    moving_initial_affine: ty.Optional[np.ndarray] = None
+    moving_initial_affine: np.ndarray | None = None
 
     @classmethod
     def from_i2r(cls, path: PathLike, validate_paths: bool = True) -> "Transformation":
@@ -164,15 +163,19 @@ class Transformation(BaseModel):
         coords = self.transform.inverse(coords)
         return coords
 
-    def error(self) -> float:
-        """Return error of the transformation."""
+    def residuals(self) -> np.ndarray:
+        """Return the fitting error of each landmark pair in um (fixed image), not independent validation accuracy."""
         if self.transform is None:
             raise ValueError("No transformation found.")
         moving_points = self.moving_points
         moving_points = self.apply_moving_initial_transform(moving_points)  # type: ignore[arg-type]
         transformed_points = self.transform(moving_points)
-        transformed_points = transformed_points * self.fixed_model.get_resolution()  # type: ignore[union-attr]
-        return float(np.sqrt(np.sum((self.fixed_points * self.fixed_model.get_resolution() - transformed_points) ** 2)))
+        resolution = self.fixed_model.get_resolution()  # type: ignore[union-attr]
+        return np.sqrt(np.sum(((self.fixed_points - transformed_points) * resolution) ** 2, axis=1))  # type: ignore[no-any-return]
+
+    def error(self) -> float:
+        """Return fitted-landmark root-sum-square error, not independent validation accuracy."""
+        return float(np.sqrt(np.sum(self.residuals() ** 2)))
 
     @property
     def matrix(self) -> np.ndarray:
@@ -212,8 +215,8 @@ class Transformation(BaseModel):
             fixed_points = fixed_points[:, ::-1]
         # swap px to um
         if not px:
-            moving_points = moving_points * self.fixed_model.get_resolution()  # type: ignore[union-attr]
-            fixed_points = fixed_points * self.moving_model.get_resolution()  # type: ignore[union-attr]
+            moving_points = moving_points * self.moving_model.get_resolution()  # type: ignore[union-attr]
+            fixed_points = fixed_points * self.fixed_model.get_resolution()  # type: ignore[union-attr]
 
         return compute_transform(
             moving_points,  # source
@@ -227,7 +230,7 @@ class Transformation(BaseModel):
         error: bool = True,
         n: bool = True,
         split_by_dim: bool = False,
-        transform: ty.Union[ProjectiveTransform, np.ndarray, None] = None,
+        transform: ProjectiveTransform | np.ndarray | None = None,
     ) -> str:
         """Retrieve information about the model in textual format."""
         info = ""
@@ -261,7 +264,8 @@ class Transformation(BaseModel):
                 info += f"{sep}rotation: {radians:.3f} ({degrees:.3f}°)"
             if error:
                 with suppress(ValueError):
-                    info += f"{sep}error: {self.error():.2f}"
+                    residuals = self.residuals()
+                    info += f"{sep}fitting error (mean/max, um): {residuals.mean():.2f} / {residuals.max():.2f}"
         if n:
             if self.fixed_points is not None:
                 info += f"{sep}no. fixed: {len(self.fixed_points)}"
@@ -269,7 +273,7 @@ class Transformation(BaseModel):
                 info += f"{sep}no. moving: {len(self.moving_points)}"
         return info
 
-    def to_dict(self, moving_key: ty.Optional[str] = None) -> dict:
+    def to_dict(self, moving_key: str | None = None) -> dict:
         """Convert to dict."""
         fixed_mdl = self.fixed_model
         if not fixed_mdl:
@@ -313,6 +317,7 @@ class Transformation(BaseModel):
             "transformation_type": self.transformation_type,
             "fixed_paths": fixed_paths,
             "moving_paths": moving_paths,
+            # Legacy field name: the initial display affine is in pixel coordinates.
             "initial_matrix_yx_um": self.moving_initial_affine.tolist()
             if self.moving_initial_affine is not None
             else [],
@@ -330,7 +335,7 @@ class Transformation(BaseModel):
             "matrix_xy_um_inv": self.compute(yx=False, px=False)._inv_matrix.tolist(),
         }
 
-    def to_file(self, path: PathLike, moving_key: ty.Optional[PathLike] = None) -> Path:
+    def to_file(self, path: PathLike, moving_key: PathLike | None = None) -> Path:
         """Export data as any supported format."""
         path = Path(path)
         if path.suffix == ".json":

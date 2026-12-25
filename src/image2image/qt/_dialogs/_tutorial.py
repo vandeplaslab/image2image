@@ -284,7 +284,7 @@ def show_register_tutorial(widget: ImageRegistrationPlugin | ImageRegistrationWi
     tut = QtTutorial(widget)
     steps: list[TutorialStep] = [
         TutorialStep(
-            title="Welcome to image2register!",
+            title="Welcome to the Fiducials App!",
             message="We would like to show you around before you get started!<br>This app let's you generate"
             " image registration information between e.g. microscopy and IMS data. This is done by computing affine"
             " transformation based on fiducial markers in the <b>fixed</b> and <b>moving</b> images.",

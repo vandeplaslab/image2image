@@ -15,21 +15,66 @@ from koyo.system import IS_MAC, IS_PYINSTALLER, is_installed
 from image2image import __version__
 
 AVAILABLE_TOOLS = [
+    "annotate",
     "launcher",
     "register",
+    "registration",
+    "fiducials",
+    "warp",
     "viewer",
     "crop",
     "elastix",
     "valis",
     "runner",
+    "validate",
     "elastix3d",
+    "serial",
     "fusion",
     "convert",
+    "volume",
+    "illumination",
+    "stains",
     "merge",
     "napari",
 ]
 # if IS_MAC_ARM and IS_PYINSTALLER:
 #     AVAILABLE_TOOLS.pop(AVAILABLE_TOOLS.index("convert"))
+
+
+class LazyGroupedGroup(GroupedGroup):
+    """Grouped click group whose slow subcommands are imported only when they are needed."""
+
+    def __init__(self, *args: ty.Any, **kwargs: ty.Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lazy_commands: dict[str, tuple[str, str]] = {}
+
+    def add_lazy_command(self, name: str, import_path: str, help_group: str) -> None:
+        """Register `name` to be imported from `import_path` ("module:attribute") on first use."""
+        self.lazy_commands[name] = (import_path, help_group)
+
+    def _load_lazy(self, name: str) -> click.Command | None:
+        import importlib
+
+        import_path, help_group = self.lazy_commands.pop(name)
+        module_name, attr = import_path.split(":")
+        command = getattr(importlib.import_module(module_name), attr, None)
+        # e.g. 'valis' is None when its optional dependency is missing
+        if command is not None:
+            self.add_command(command, name=name, help_group=help_group)
+        return command
+
+    def list_commands(self, ctx: click.Context) -> ty.Iterable[str]:
+        """List commands, loading lazy ones so the help shows only commands that are available."""
+        for name in list(self.lazy_commands):
+            self._load_lazy(name)
+        return super().list_commands(ctx)
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        """Return the command, importing it first if it is lazy."""
+        cmd_name = self.resolve_alias(cmd_name)
+        if cmd_name in self.lazy_commands:
+            self._load_lazy(cmd_name)
+        return super().get_command(ctx, cmd_name)
 
 
 def _cli_setup(
@@ -66,7 +111,7 @@ def _cli_setup(
 @click.group(
     context_settings={"help_option_names": ["-h", "--help"], "max_content_width": 120, "ignore_unknown_options": True},
     invoke_without_command=True,
-    cls=GroupedGroup,
+    cls=LazyGroupedGroup,
 )
 @click.option(
     "-t",
@@ -79,14 +124,14 @@ def _cli_setup(
     "-p",
     "--project_dir",
     help="Path to an Elastix/Valis project directory or config file, or a Fiducials project file"
-    " (for 'elastix', 'valis', or 'register' tool).",
+    " (for 'elastix', 'valis', 'fiducials', 'validate', 'serial', or 'annotate' tool).",
     type=click.Path(exists=True, resolve_path=True, file_okay=True, dir_okay=True),
     show_default=True,
 )
 @click.option(
     "-f",
     "--file",
-    help="Path to microscopy images (for 'viewer' tool).",
+    help="Path to microscopy images (for 'viewer', 'illumination', or 'stains' tool).",
     type=click.UNPROCESSED,
     show_default=True,
     multiple=True,
@@ -95,7 +140,7 @@ def _cli_setup(
 @click.option(
     "-F",
     "--file_dir",
-    help="Path to directory with microscopy images (for 'viewer' tool).",
+    help="Path to directory with microscopy images (for 'viewer', 'illumination', or 'stains' tool).",
     type=click.Path(exists=True, resolve_path=True, file_okay=False, dir_okay=True),
     show_default=True,
 )
@@ -138,13 +183,20 @@ def cli(
     \b
     Available tools:
     launcher - opens a dialog where you can launch any of the tools.
+    annotate - edits tissue classes, polygons and label objects with reviewed AI predictions
     viewer - opens a dialog where you can view images, shapes and points data
-    register - opens a dialog where you can co-register images using affine transformation
+    fiducials (aliases: registration, register) - manually align images using fiducial markers
+    warp - detect and edit landmarks, then align images with linear and nonlinear (TPS, B-spline) models
     crop - opens a dialog where you can crop (and mask) images
     elastix - opens a dialog where you can co-register whole slide images using i2reg-elastix
     valis - opens a dialog where you can co-register whole-slide images using i2reg-valis
     runner - opens a dialog where you can queue Elastix/Valis registration projects
+    validate - compares registrations using independent landmarks, masks and deformation maps
+    serial - prepares, registers and reconstructs serial sections as OME-Zarr volumes
     convert - opens a dialog where you can convert images to OME-TIFF
+    volume - assembles aligned slides and selected channels into an OME-Zarr volume
+    illumination - previews and exports dark, flat-field, and background correction
+    stains - separates brightfield stains and normalizes batches against a reference slide
     merge - opens a dialog where you can merge multiple image channels and images together
     fusion - opens a dialog where you can prepare data for image fusion
     """
@@ -163,6 +215,30 @@ def cli(
         )
     return
 
+
+from image2image.serial_cli import serial
+
+cli.add_command(serial, help_group="Registration")
+
+
+@click.command("self-test", hidden=True)
+@click.option(
+    "--record",
+    type=click.Path(dir_okay=False, writable=True),
+    default=None,
+    help="Write the modules that import in this environment to a JSON file and exit.",
+)
+def selftest(record: str | None) -> None:
+    """Check that this installation is complete: imports and image registration."""
+    from image2image.utils.selftest import record_modules, run_self_test
+
+    if record:
+        click.echo(f"Recorded {len(record_modules(record))} importable modules to {record}")
+        return
+    sys.exit(0 if run_self_test(click.echo) else 1)
+
+
+cli.add_command(selftest, help_group="Utility")
 
 merge = None
 if is_installed("image2image_io"):
@@ -191,14 +267,12 @@ if is_installed("image2image_io"):
 
 
 if is_installed("image2image_reg"):
-    from image2image_reg.cli import elastix, merge, valis
-
-    # registration
-    cli.add_command(elastix, help_group="Registration")
-    if valis:
-        cli.add_command(valis, help_group="Registration")
-
-if merge:
+    # importing image2image_reg.cli takes seconds (dask, pandas, zarr, ...), and every GUI tool is started through
+    # this module, so these commands are only imported when invoked or listed in the help
+    cli.add_lazy_command("elastix", "image2image_reg.cli:elastix", help_group="Registration")
+    cli.add_lazy_command("valis", "image2image_reg.cli:valis", help_group="Registration")
+    cli.add_lazy_command("merge", "image2image_reg.cli:merge", help_group="Utility")
+elif merge:
     cli.add_command(merge, help_group="Utility")
 
 
@@ -445,7 +519,7 @@ def cli_convert(verbosity: float, no_color: bool) -> None:
     " information.",
 )
 def cli_register(verbosity: float, no_color: bool) -> None:
-    """Launch image2image Viewer app."""
+    """Launch the Fiducials App."""
     from image2image.main import run
 
     level = _cli_setup(verbosity, no_color)

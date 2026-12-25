@@ -23,6 +23,7 @@ from image2image.config import STATE, get_merge_config
 from image2image.enums import ALLOWED_IMAGE_FORMATS_TIFF_ONLY
 from image2image.qt._dialog_mixins import NoViewerMixin
 from image2image.qt._dialogs._select import LoadWidget
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import format_shape, log_exception_or_error
 
 if ty.TYPE_CHECKING:
@@ -241,6 +242,7 @@ class ImageMergeWindow(NoViewerMixin):
                 overwrite=self.CONFIG.overwrite,
                 _start_thread=True,
                 _connect={
+                    "returned": self._on_export_returned,
                     "finished": self._on_export_finished,
                     "errored": self._on_export_error,
                 },
@@ -257,9 +259,19 @@ class ImageMergeWindow(NoViewerMixin):
     @ensure_main_thread()  # type: ignore[misc]
     def _on_export_error(self, exc: Exception) -> None:
         """Failed exporting of the CSV."""
+        from image2image.qt._notify import notify_job_done
+
         self.on_toggle_export_btn(force=True)
         log_exception_or_error(exc)
         self.worker = None
+        notify_job_done(self, "Merge failed", str(exc), error=True)
+
+    @ensure_main_thread()  # type: ignore[misc]
+    def _on_export_returned(self, *_args: ty.Any) -> None:
+        """Tell the user the export finished, in case they are working in another window."""
+        from image2image.qt._notify import notify_job_done
+
+        notify_job_done(self, "Merge finished", "The images were saved to the output folder.")
 
     @ensure_main_thread()
     def _on_export_finished(self):
@@ -451,7 +463,7 @@ class ImageMergeWindow(NoViewerMixin):
             func=self._image_widget.on_select_dataset,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # set actions
         self.menubar = QMenuBar(self)
