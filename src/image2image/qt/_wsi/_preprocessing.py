@@ -162,7 +162,7 @@ class PreprocessingDialog(QtFramelessTool):
     def lock(self, lock: bool) -> None:
         """Lock/unlock widgets."""
         hp.disable_widgets(
-            *self.flip_choices_toggle.buttons,
+            *self.flip_choices_toggle.buttonList(),
             self.rotate_spin,
             self.rotate_bck,
             self.rotate_fwd,
@@ -185,7 +185,7 @@ class PreprocessingDialog(QtFramelessTool):
         if not self.valis:
             return
         hp.disable_widgets(
-            *self.type_choice_toggle.buttons,
+            *self.type_choice_toggle.buttonList(),
             self.equalize_check,
             self.contrast_check,
             self.invert_check,
@@ -226,9 +226,9 @@ class PreprocessingDialog(QtFramelessTool):
                 self.method.addItem(method)
             self.method.setCurrentText(method)
             image_type = {"BF": 0, "FL": 1}[self.preprocessing.image_type.value]
-            self.type_choice_toggle.value = ["Brightfield", "Fluorescence"][image_type]
+            self.type_choice_toggle.setValue(["Brightfield", "Fluorescence"][image_type])
             background_subtract = self.preprocessing.background_subtract.value.capitalize()
-            self.background_toggle.value = background_subtract
+            self.background_toggle.setValue(background_subtract)
             # spectral
             self.contrast_check.setChecked(self.preprocessing.contrast_enhance)
             self.equalize_check.setChecked(self.preprocessing.equalize_histogram)
@@ -236,7 +236,7 @@ class PreprocessingDialog(QtFramelessTool):
             self.clip_spin.setValue(self.preprocessing.clip_percentile or 0)
             # spatial
             flip = {"None": 0, CoordinateFlip.HORIZONTAL: 1, CoordinateFlip.VERTICAL: 2}.get(self.preprocessing.flip, 0)
-            self.flip_choices_toggle.value = ["None", "Horizontal", "Vertical"][flip]
+            self.flip_choices_toggle.setValue(["None", "Horizontal", "Vertical"][flip])
             self.translate_x.setValue(self.preprocessing.translate_x)
             self.translate_y.setValue(self.preprocessing.translate_y)
             self.rotate_spin.setValue(self.preprocessing.rotate_counter_clockwise)
@@ -266,8 +266,8 @@ class PreprocessingDialog(QtFramelessTool):
         """Update model."""
         if self._is_setting_config:
             return
-        image_type = self.type_choice_toggle.value.lower()
-        background_subtract = self.background_toggle.value.lower()
+        image_type = self.type_choice_toggle.currentValue().lower()
+        background_subtract = self.background_toggle.currentValue().lower()
         self.preprocessing.method = self.method.currentText()
         self.preprocessing.image_type = {"brightfield": "BF", "fluorescence": "FL"}[image_type]
         self.preprocessing.background_subtract = background_subtract
@@ -284,7 +284,7 @@ class PreprocessingDialog(QtFramelessTool):
         """Update model."""
         if self._is_setting_config:
             return
-        flip = self.flip_choices_toggle.value
+        flip = self.flip_choices_toggle.currentValue()
         self.preprocessing.flip = {"None": None, "": None, "Horizontal": "h", "Vertical": "v"}[flip]
         # x = self.translate_x.value() * self.modality.pixel_size
         # y = self.translate_y.value() * self.modality.pixel_size

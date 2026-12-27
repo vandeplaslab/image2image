@@ -236,7 +236,7 @@ class ImageConvertWindow(NoViewerMixin):
                     _worker_class=GeneratorWorker,
                 )
                 hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-                self.export_btn.active = True
+                self.export_btn.setActive(True)
 
     def on_cancel(self) -> None:
         """Cancel processing."""
@@ -305,7 +305,7 @@ class ImageConvertWindow(NoViewerMixin):
                 if text not in ["Exported!", "Ready"]:
                     disabled = True
         hp.disable_widgets(self.export_btn.active_btn, disabled=disabled)
-        self.export_btn.active = disabled
+        self.export_btn.setActive(disabled)
 
     def on_update_config(self, _: ty.Any = None) -> None:
         """Update configuration file."""

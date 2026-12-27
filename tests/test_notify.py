@@ -37,12 +37,12 @@ def test_queue_notifier_waits_for_the_last_task(qtbot, calls: list[tuple]) -> No
     widget = QWidget()
     qtbot.addWidget(widget)
     notifier = _notify.QueueNotifier(widget)
-    queue = SimpleNamespace(n_tasks=(0, 1))
+    queue = SimpleNamespace(taskCount=lambda: (0, 1))
     notifier._queue = queue
     task = SimpleNamespace(task_name="project.wsireg", task_name_repr=None)
     notifier._on_finished(task)
     assert calls == []
-    queue.n_tasks = (0, 0)
+    queue.taskCount = lambda: (0, 0)
     notifier._on_errored(task, "error output")
     assert calls[-1][:2] == ("message", "Task failed")
     assert calls[-1][3] is True

@@ -251,7 +251,7 @@ class SerialPanel:
             for key in settings.ordered_keys(self.window.registration, included_only=False):
                 self.reference.addItem(f"{settings.section_numbers[key]}: {key}", key)
             self.reference.setCurrentIndex(self.reference.findData(settings.reference))
-            for row in range(self.window.table.n_rows):
+            for row in range(self.window.table.rowCount()):
                 key = self.window.table.get_value(self.window.TABLE_CONFIG.key, row)
                 if key in settings.section_numbers:
                     self.window.table.set_value(
@@ -311,7 +311,7 @@ class SerialPanel:
     def _refresh_quality(self) -> None:
         """Show the status of each registered pair, and name the pairs to check."""
         table, config = self.window.table, self.window.TABLE_CONFIG
-        for row in range(table.n_rows):
+        for row in range(table.rowCount()):
             pair = self._pair(row)
             status = "" if pair is None else pair.quality["status"] if pair.quality else "n/a"
             table.set_value(config.quality, row, status)

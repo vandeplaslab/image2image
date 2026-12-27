@@ -628,7 +628,7 @@ class ImageAnnotationWindow(Window):
             self.paint_fill_preview.visible = False
 
     def _preview_color_changed(self, field: str, _color: np.ndarray) -> None:
-        self.CONFIG.update(**{field: self.preview_colors[field].hex_color_no_alpha})
+        self.CONFIG.update(**{field: self.preview_colors[field].hexColorNoAlpha()})
         if field == "freehand_color" and self._mode == "Freehand":
             self.draw_layer.edge_color = self.CONFIG.freehand_color
         elif field.startswith("brush_"):
@@ -1431,7 +1431,7 @@ class ImageAnnotationWindow(Window):
                     or (annotation_class and annotation_class.locked)
                 )
                 if locked:
-                    model.disabled.add((obj.key, table.config.find_col_id("class")))
+                    model.disabled.add((obj.key, table.tableConfig().find_col_id("class")))
                 if annotation_class:
                     model.colors[obj.key] = annotation_class.color
                 if review == "accepted":
@@ -1466,7 +1466,7 @@ class ImageAnnotationWindow(Window):
         count = table.proxy.rowCount()
         self._pagination[review][2].setText(
             f"Page {len(self._pages[review])} of {max(1, math.ceil(total / 100))}\nShowing {count} of {total:,} objects (100 per page)"
-            + (f"; {count} of {table.n_rows} loaded rows match" if table.filter_edit.text() else "")
+            + (f"; {count} of {table.rowCount()} loaded rows match" if table.filter_edit.text() else "")
         )
 
     def _refresh_training_summary(self) -> None:
@@ -1560,7 +1560,7 @@ class ImageAnnotationWindow(Window):
         """Advance through objects using indexed keyset pagination."""
         review = review or ("proposed" if self.tabs.currentIndex() == 3 else "accepted")
         table = self.proposals if review == "proposed" else self.objects
-        if table.n_rows and self._pagination[review][1].isEnabled():
+        if table.rowCount() and self._pagination[review][1].isEnabled():
             self._pages[review].append(self._page_last[review])
             self.refresh_tables()
 
@@ -2666,7 +2666,7 @@ class ImageAnnotationWindow(Window):
         form.addRow(buttons)
         if dialog.exec():
             updated = item.model_copy(
-                update={"name": name.text().strip(), "color": color.hex_color_no_alpha, "is_ignore": ignore.isChecked()}
+                update={"name": name.text().strip(), "color": color.hexColorNoAlpha(), "is_ignore": ignore.isChecked()}
             )
             self._require_project().save_class(AnnotationClass.model_validate(updated.model_dump()))
             self.refresh_classes()

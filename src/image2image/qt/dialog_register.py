@@ -1423,7 +1423,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
                 if refresh:
                     layer_.refresh_text()
 
-        self.CONFIG.update(label_color=self.text_color.hex_color, label_size=self.text_size.value())
+        self.CONFIG.update(label_color=self.text_color.currentHexColor(), label_size=self.text_size.value())
 
         # update text information
         for layer in [self.fixed_points_layer, self.moving_points_layer]:
@@ -1436,7 +1436,7 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
     def on_lock(self) -> None:
         """Lock transformation."""
         self.on_set_focus()
-        hp.disable_widgets(self.x_center, self.y_center, self.zoom, disabled=self.lock_btn.locked, min_opacity=0.75)
+        hp.disable_widgets(self.x_center, self.y_center, self.zoom, disabled=self.lock_btn.isLocked(), min_opacity=0.75)
 
     def on_set_focus(self) -> None:
         """Lock current focus to specified range."""
@@ -2246,12 +2246,12 @@ class ImageRegistrationPlugin(QWidget, BasePluginMixin):
             READER_CONFIG.view_type = "random"
             return
         READER_CONFIG.view_type = "random" if is_overlay else "overlay"
-        self._moving_widget.view_type_choice.value = "Random" if is_overlay else "Overlay"
+        self._moving_widget.view_type_choice.setValue("Random" if is_overlay else "Overlay")
         self.on_change_view_type(READER_CONFIG.view_type)
         hp.notification(
             self,
             "View type",
-            f"Switched to {self._moving_widget.view_type_choice.value}.",
+            f"Switched to {self._moving_widget.view_type_choice.currentValue()}.",
             position="top_right",
         )
 

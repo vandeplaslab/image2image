@@ -301,7 +301,7 @@ class MasksDialog(QtFramelessTool):
             output_dir = Path(output_dir_)
             if IS_MAC:
                 hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-                self.export_btn.active = True
+                self.export_btn.setActive(True)
                 try:
                     for res in self._on_export_run(
                         fmt, mask_shape, mask_inv_pixel_size, masks, display_names, images, data_model, output_dir
@@ -331,7 +331,7 @@ class MasksDialog(QtFramelessTool):
                     _worker_class=GeneratorWorker,
                 )
                 hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-                self.export_btn.active = True
+                self.export_btn.setActive(True)
 
     def on_preview(self) -> None:
         """Export masks."""
@@ -343,7 +343,7 @@ class MasksDialog(QtFramelessTool):
         logger.debug(f"Exporting {len(masks)} masks for {len(images)} images with {mask_shape} shape.")
         if IS_MAC:
             hp.disable_widgets(self.preview_btn.active_btn, disabled=True)
-            self.preview_btn.active = True
+            self.preview_btn.setActive(True)
             try:
                 for res in self._on_transform_mask(
                     mask_shape,
@@ -381,7 +381,7 @@ class MasksDialog(QtFramelessTool):
                 _worker_class=GeneratorWorker,
             )
             hp.disable_widgets(self.preview_btn.active_btn, disabled=True)
-            self.preview_btn.active = True
+            self.preview_btn.setActive(True)
 
     @ensure_main_thread()
     def _on_preview(self, res) -> None:
@@ -428,7 +428,7 @@ class MasksDialog(QtFramelessTool):
             self.worker_export = None
             btn = self.export_btn
         hp.disable_widgets(btn.active_btn, disabled=False)
-        btn.active = False
+        btn.setActive(False)
 
     def _on_error(self, exc: Exception) -> None:
         hp.toast(self, "Failed", f"Failed export or preview: {exc}", icon="error")

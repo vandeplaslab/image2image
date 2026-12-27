@@ -69,7 +69,7 @@ class QueueNotifier(QObject):
         self._notify(task, failed=True)
 
     def _notify(self, task: Task, failed: bool) -> None:
-        if self._queue.n_tasks != (0, 0):  # more tasks to come
+        if self._queue.taskCount() != (0, 0):  # more tasks to come
             return
         name = task.task_name_repr or task.task_name
         if failed:

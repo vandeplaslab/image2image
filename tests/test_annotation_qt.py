@@ -698,14 +698,14 @@ def test_independent_pagination_and_boundaries(editor: ImageAnnotationWindow) ->
     window.next_page("accepted")
     window.next_page("proposed")
     assert "Page 2 of 3" in label.text()
-    assert window.proposals.n_rows == 30
+    assert window.proposals.rowCount() == 30
     window.next_page("accepted")
-    assert window.objects.n_rows == 25
+    assert window.objects.rowCount() == 25
     assert previous.isEnabled() and not next_.isEnabled()
     window.next_page("accepted")
-    assert window.objects.n_rows == 25
+    assert window.objects.rowCount() == 25
     window.previous_page("accepted")
-    assert window.objects.n_rows == 100
+    assert window.objects.rowCount() == 100
     assert "Page 2 of 2" in window._pagination["proposed"][2].text()
 
 
@@ -1325,7 +1325,7 @@ def test_download_cancel_cleans_own_files_clears_queue_and_restarts_worker(
     window._catalogue_pending.add("micro-sam")
     jobs.queue_changed.emit()
     window.show_task_queue()
-    assert window.task_table.n_rows == 2
+    assert window.task_table.rowCount() == 2
     assert "Download model" in window.task_table.proxy.index(0, 1).data()
     assert "Queued" in window.task_table.proxy.index(1, 0).data()
     assert "Cancel download" in window.download_btn.toolTip()
@@ -1336,7 +1336,7 @@ def test_download_cancel_cleans_own_files_clears_queue_and_restarts_worker(
     assert not worker.is_alive()
     assert not own.exists() and other.read_bytes() == b"other job"
     assert not jobs.pending and not window._catalogue_pending
-    assert window.task_table.n_rows == 0
+    assert window.task_table.rowCount() == 0
     assert "0 tasks" in window.queue_btn.toolTip()
     assert window.download_btn.isEnabled()
     # A real operation verifies that transport queues remain usable after stopping a blocked download.
@@ -1399,7 +1399,7 @@ def test_qtextra_tables_sort_filter_and_edit_stable_objects(editor: ImageAnnotat
     first_page = set(table.get_col_data(4))
     window.next_page("accepted")
     assert not first_page.intersection(table.get_col_data(4))
-    assert len(first_page) == table.n_rows == 100
+    assert len(first_page) == table.rowCount() == 100
 
 
 def test_training_checkbox_clicks_and_column_configuration(editor: ImageAnnotationWindow, qtbot: QtBot) -> None:
@@ -1408,10 +1408,10 @@ def test_training_checkbox_clicks_and_column_configuration(editor: ImageAnnotati
     window.show()
     qtbot.waitExposed(window)
     table = window.objects
-    assert table.config.header[:4] == ["T", "ID", "Class", "Area (px2)"]
-    assert table.header.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
-    assert table.header.sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
-    assert table.header.sectionResizeMode(3) == QHeaderView.ResizeMode.Stretch
+    assert table.tableConfig().header[:4] == ["T", "ID", "Class", "Area (px2)"]
+    assert table.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
+    assert table.horizontalHeader().sectionResizeMode(1) == QHeaderView.ResizeMode.Interactive
+    assert table.horizontalHeader().sectionResizeMode(3) == QHeaderView.ResizeMode.Stretch
     assert table.isColumnHidden(4)
     assert not table.model().index(0, 4).flags() & Qt.ItemFlag.ItemIsSelectable
     assert "Double-click" in table.model().headerData(2, Qt.Orientation.Horizontal, Qt.ItemDataRole.ToolTipRole)
@@ -1445,7 +1445,7 @@ def test_class_double_click_opens_choices_and_commits(
     window.tabs.setCurrentIndex(3 if review else 0)
     window.show()
     qtbot.waitExposed(window)
-    cell = table.proxy.index(0, table.config.find_col_id("class"))
+    cell = table.proxy.index(0, table.tableConfig().find_col_id("class"))
     position = table.visualRect(cell).center()
     qtbot.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=position)
     qtbot.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton, pos=position)
@@ -1598,7 +1598,7 @@ def test_training_class_checkboxes_preserve_object_flags(
     second = window.add_geometry(box(60, 60, 80, 80))
     window.tabs.setCurrentIndex(1)
     assert window.tabs.tabText(1) == "Train"
-    assert window.training_counts.n_rows == 8 and window.train_btn.isEnabled()
+    assert window.training_counts.rowCount() == 8 and window.train_btn.isEnabled()
     revision = window.store.revision
     table = window.training_counts
     row = table.get_row_id(4, first_class)
@@ -1840,7 +1840,7 @@ def test_shortcuts_leave_active_table_editor_alone(editor: ImageAnnotationWindow
     _annotation_canvas(editor, qtbot)
     editor.add_geometry(box(5, 5, 20, 20))
     table = editor.objects
-    cell = table.proxy.index(0, table.config.find_col_id("class"))
+    cell = table.proxy.index(0, table.tableConfig().find_col_id("class"))
     table.setCurrentIndex(cell)
     table.setFocus()
     table.edit(cell)
@@ -1935,7 +1935,7 @@ def test_annotation_class_uses_swatch(editor: ImageAnnotationWindow, monkeypatch
 
     def accept(dialog: QDialog) -> int:
         swatch = dialog.findChild(QtColorSwatch)
-        assert swatch is not None and swatch.hex_color_no_alpha == original.color
+        assert swatch is not None and swatch.hexColorNoAlpha() == original.color
         assert len(dialog.findChildren(QLineEdit)) == 1
         swatch.set_color("#123456")
         return QDialog.DialogCode.Accepted

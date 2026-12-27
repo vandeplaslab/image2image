@@ -174,7 +174,7 @@ class ImageRunnerWindow(Window):
         """Dispatch the next task when the queue has a free slot."""
         # A worker reserves a slot before QProcess emits started and updates running_queue.
         starting = any(
-            worker.master_started and task_id not in QUEUE.running_queue
+            worker.isMasterStarted() and task_id not in QUEUE.running_queue
             for task_id, worker in QUEUE.active_tasks.items()
         )
         if not starting:
@@ -411,7 +411,7 @@ class ImageRunnerWindow(Window):
 
         for task_id in {*QUEUE.pending_queue, *QUEUE.finished_queue}:
             worker = QUEUE.active_tasks.get(task_id)
-            if task_id in QUEUE.running_queue or (worker is not None and worker.master_started):
+            if task_id in QUEUE.running_queue or (worker is not None and worker.isMasterStarted()):
                 continue
             # Discard a pending worker before emitting removal so cancelling it cannot start another job.
             QUEUE.remove(task_id)

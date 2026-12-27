@@ -263,11 +263,11 @@ def test_registration_quality(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.
     window = ImageElastix3dWindow(None, run_check_version=False, serial_mode=True, project_dir=path)
     qtbot.addWidget(window)
     panel, table, column = window.serial_panel, window.table, window.TABLE_CONFIG.quality
-    qtbot.waitUntil(lambda: window.data_model.n_paths == 3 and table.n_rows == 3, timeout=15000)
+    qtbot.waitUntil(lambda: window.data_model.n_paths == 3 and table.rowCount() == 3, timeout=15000)
     assert not table.isColumnHidden(column)
 
     def rows() -> dict[int, int]:
-        return {table.get_value(window.TABLE_CONFIG.image_order, row): row for row in range(table.n_rows)}
+        return {table.get_value(window.TABLE_CONFIG.image_order, row): row for row in range(table.rowCount())}
 
     def statuses() -> dict[int, str]:
         return {number: table.get_value(column, row) for number, row in rows().items()}
@@ -360,8 +360,8 @@ def test_serial_project_reopens_without_renumbering(qtbot: QtBot, tmp_path: Path
     window = ImageElastix3dWindow(None, run_check_version=False, serial_mode=True, project_dir=path)
     qtbot.addWidget(window)
     qtbot.waitUntil(lambda: window.data_model.n_paths == 3, timeout=15000)
-    qtbot.waitUntil(lambda: window.table.n_rows >= 3, timeout=15000)
-    assert window.table.n_rows == 3, list(window.registration.images)
+    qtbot.waitUntil(lambda: window.table.rowCount() >= 3, timeout=15000)
+    assert window.table.rowCount() == 3, list(window.registration.images)
     from image2image_io.readers import get_key
 
     expected_numbers = {

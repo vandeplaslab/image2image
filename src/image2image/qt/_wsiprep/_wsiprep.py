@@ -104,7 +104,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_add_metadata(self) -> None:
         """Add metadata."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             logger.trace("No images loaded")
             return
         _groups, dataset_to_group_map = self._get_groups()
@@ -118,13 +118,15 @@ class GroupByDialog(WsiPrepMixin):
             if not tag:
                 logger.trace("No metadata tag specified")
                 return
-            for key, group_id in tqdm(dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows):
+            for key, group_id in tqdm(
+                dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
+            ):
                 self.registration.images[key].metadata[tag] = group_id
             logger.trace(f"Added metadata tag {tag} to {len(dataset_to_group_map)} images")
 
     def on_group_by(self) -> None:
         """Group by user specified string."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         groups, dataset_to_group_map = self._get_groups()
         if (
@@ -139,10 +141,10 @@ class GroupByDialog(WsiPrepMixin):
         ):
             return
         with MeasureTimer() as timer, self.table.block_model():
-            values = [-1] * self.table.n_rows
+            values = [-1] * self.table.rowCount()
             if dataset_to_group_map:
                 for key, group_id in tqdm(
-                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows
+                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
                 ):
                     self.registration.images[key].group_id = group_id
                     index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
@@ -154,7 +156,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_group_by_slide(self) -> None:
         """Group by slide. Each slide is given it's own group."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         groups, dataset_to_group_map = self._get_groups(by_slide=True)
         if (
@@ -169,10 +171,10 @@ class GroupByDialog(WsiPrepMixin):
         ):
             return
         with MeasureTimer() as timer, self.table.block_model():
-            values = [-1] * self.table.n_rows
+            values = [-1] * self.table.rowCount()
             if dataset_to_group_map:
                 for key, group_id in tqdm(
-                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows
+                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
                 ):
                     self.registration.images[key].group_id = group_id
                     index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
@@ -184,7 +186,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_order_by(self) -> None:
         """Reorder images according to the current group identification."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         if self.registration.is_ordered() and not hp.confirm(
             self,
@@ -195,8 +197,8 @@ class GroupByDialog(WsiPrepMixin):
         with MeasureTimer() as timer, self.table.block_model():
             self.registration.reorder()
             layers = []
-            values = [0] * self.table.n_rows
-            for key in tqdm(self.registration.key_iter(), desc="Reordering images...", total=self.table.n_rows):
+            values = [0] * self.table.rowCount()
+            for key in tqdm(self.registration.key_iter(), desc="Reordering images...", total=self.table.rowCount()):
                 index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
                 values[index] = self.registration.images[key].image_order
                 if key in self.view.layers:

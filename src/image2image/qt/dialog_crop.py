@@ -246,7 +246,7 @@ class ImageCropWindow(SingleViewerMixin):
                 },
             )
             hp.disable_widgets(self.preview_mask_btn.active_btn, disabled=True)
-            self.preview_mask_btn.active = True
+            self.preview_mask_btn.setActive(True)
 
     def on_export_mask(self):
         """Mask images."""
@@ -284,7 +284,7 @@ class ImageCropWindow(SingleViewerMixin):
                 },
             )
             hp.disable_widgets(self.mask_btn.active_btn, disabled=True)
-            self.mask_btn.active = True
+            self.mask_btn.setActive(True)
 
     @ensure_main_thread()
     def _on_export_mask_yield(self, args: tuple[Path, int, int]) -> None:
@@ -330,7 +330,7 @@ class ImageCropWindow(SingleViewerMixin):
             self.worker_mask = None
             btn = self.mask_btn
         hp.disable_widgets(btn.active_btn, disabled=False)
-        btn.active = False
+        btn.setActive(False)
 
     def on_preview_crop(self):
         """Preview image cropping."""
@@ -351,7 +351,7 @@ class ImageCropWindow(SingleViewerMixin):
                 },
             )
             hp.disable_widgets(self.preview_crop_btn.active_btn, disabled=True)
-            self.preview_crop_btn.active = True
+            self.preview_crop_btn.setActive(True)
 
     @ensure_main_thread()
     def _on_aborted_crop(self, which: str) -> None:
@@ -389,7 +389,7 @@ class ImageCropWindow(SingleViewerMixin):
             self.worker_crop = None
             btn = self.crop_btn
         hp.disable_widgets(btn.active_btn, disabled=False)
-        btn.active = False
+        btn.setActive(False)
 
     def on_cancel(self, which: str) -> None:
         """Cancel the preview or export task named by `which`."""
@@ -439,7 +439,7 @@ class ImageCropWindow(SingleViewerMixin):
                 },
             )
             hp.disable_widgets(self.crop_btn.active_btn, disabled=True)
-            self.crop_btn.active = True
+            self.crop_btn.setActive(True)
 
     @ensure_main_thread()
     def _on_export_crop_yield(self, args: tuple[Path, int, int]) -> None:

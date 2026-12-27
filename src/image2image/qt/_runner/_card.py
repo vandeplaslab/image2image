@@ -246,7 +246,7 @@ class QtRunnerProjectCard(QFrame):
 
     def on_review_state(self, state: str) -> None:
         """Review."""
-        self.evt_review.emit(self.project.project_dir, self.review_toggle.value.lower())
+        self.evt_review.emit(self.project.project_dir, self.review_toggle.currentValue().lower())
 
     @property
     def registration_model(self) -> ElastixReg | ValisReg:
@@ -286,7 +286,7 @@ class QtRunnerProjectCard(QFrame):
         )
         # hp.disable_widgets(self.edit_btn, disabled=self.review_state != "bad")
         hp.disable_widgets(self.remove_btn, disabled=is_running)
-        self.review_toggle.value = self._review_text()
+        self.review_toggle.setValue(self._review_text())
 
     def refresh_overlap_previews(self) -> None:
         """Refresh overlap previews available on disk for this project."""

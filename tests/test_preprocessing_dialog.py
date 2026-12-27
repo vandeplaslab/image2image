@@ -41,7 +41,7 @@ def test_vertical_flip_is_loaded(qtbot) -> None:
     """Vertical flip is shown as vertical and survives a spatial edit."""
     dialog = PreprocessingDialog(_make_modality(flip="v"))
     qtbot.addWidget(dialog)
-    assert dialog.flip_choices_toggle.value == "Vertical"
+    assert dialog.flip_choices_toggle.currentValue() == "Vertical"
     dialog.on_update_transform_model()
     assert dialog.preprocessing.flip == "v"
 

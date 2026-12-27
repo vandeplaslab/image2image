@@ -248,7 +248,7 @@ class ImageMergeWindow(NoViewerMixin):
                 },
             )
             hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-            self.export_btn.active = True
+            self.export_btn.setActive(True)
 
     def on_cancel(self) -> None:
         """Cancel processing."""
@@ -283,7 +283,7 @@ class ImageMergeWindow(NoViewerMixin):
         """Toggle export button."""
         disabled = False
         hp.disable_widgets(self.export_btn.active_btn, disabled=disabled)
-        self.export_btn.active = disabled
+        self.export_btn.setActive(disabled)
 
     def on_select(self, evt) -> None:
         """Select channels."""

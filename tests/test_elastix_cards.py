@@ -499,7 +499,7 @@ def test_hiding_does_not_process_image(plugin, monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(wrapper, "get_reader_for_path", _fail)
     plugin.on_show_modality(modality, state=False)
-    assert not plugin.modality_list.get_widget_for_modality(modality).visible_btn.state
+    assert not plugin.modality_list.get_widget_for_modality(modality).visible_btn.currentState()
 
 
 def test_resolution_change_redraws_modality(plugin, monkeypatch, tmp_path) -> None:
@@ -524,11 +524,11 @@ def test_hide_others_restores_visibility(plugin, monkeypatch, tmp_path) -> None:
 
     widgets["a"]._preprocessing_dlg = object()
     plugin.on_hide_not_previewed_modalities()
-    assert {name: w.visible_btn.state for name, w in widgets.items()} == {"a": True, "b": False, "c": False}
+    assert {name: w.visible_btn.currentState() for name, w in widgets.items()} == {"a": True, "b": False, "c": False}
 
     widgets["a"]._preprocessing_dlg = None
     plugin.on_preview_close(widgets["a"].modality)
-    assert {name: w.visible_btn.state for name, w in widgets.items()} == {"a": True, "b": False, "c": True}
+    assert {name: w.visible_btn.currentState() for name, w in widgets.items()} == {"a": True, "b": False, "c": True}
 
 
 def test_loading_project_closes_images_before_swapping_model(plugin, monkeypatch, tmp_path) -> None:

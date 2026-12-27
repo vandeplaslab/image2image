@@ -197,7 +197,7 @@ class ImageElastix3dWindow(Window):
             model_index = self.table.selectionModel().currentIndex()
             self.table.reset_data()
             self.table.add_data(data)
-            if model_index.isValid() and model_index.row() < self.table.n_rows:
+            if model_index.isValid() and model_index.row() < self.table.rowCount():
                 self.table.scrollTo(model_index)
             self._generate_group_options()
 
@@ -207,7 +207,7 @@ class ImageElastix3dWindow(Window):
     def on_depopulate_table(self) -> None:
         """Remove items that are not present in the model."""
         to_remove = []
-        for index in range(self.table.n_rows):
+        for index in range(self.table.rowCount()):
             key = self.table.get_value(self.TABLE_CONFIG.key, index)
             if not self.data_model.has_key(key):
                 to_remove.append(index)
@@ -312,7 +312,7 @@ class ImageElastix3dWindow(Window):
         """Select image."""
         with MeasureTimer() as timer:
             checked = self.table.get_all_checked()
-            for index in range(self.table.n_rows):
+            for index in range(self.table.rowCount()):
                 key = self.table.get_value(self.TABLE_CONFIG.key, index)
                 model = self.registration.images[key]
                 is_reference = (
@@ -584,21 +584,21 @@ class ImageElastix3dWindow(Window):
         group = self.groups_choice.currentText()
         in_group, values = [], []
         if group == "None":
-            values = [False] * self.table.n_rows
+            values = [False] * self.table.rowCount()
         elif group == "All":
-            values = [True] * self.table.n_rows
+            values = [True] * self.table.rowCount()
             in_group = self.table.get_col_data(self.TABLE_CONFIG.key)
         else:
             if "Group '" in group:
                 group_id = int(group.split("'")[1])
-                for index in range(self.table.n_rows):
+                for index in range(self.table.rowCount()):
                     key = self.table.get_value(self.TABLE_CONFIG.key, index)
                     model = self.registration.images[key]
                     values.append(model.group_id == group_id)
                     if model.group_id == group_id:
                         in_group.append(model.key)
             else:
-                for index in range(self.table.n_rows):
+                for index in range(self.table.rowCount()):
                     key = self.table.get_value(self.TABLE_CONFIG.key, index)
                     values.append(key == group)
                     if key == group:
@@ -637,7 +637,7 @@ class ImageElastix3dWindow(Window):
         """Show or hide group images."""
         _, values = self._get_for_group()
         if not check:
-            values = [False] * self.table.n_rows
+            values = [False] * self.table.rowCount()
         self.table.update_column(self.TABLE_CONFIG.check, values, match_to_sort=False)
 
     def on_show_group(self, show: bool) -> None:
@@ -654,7 +654,7 @@ class ImageElastix3dWindow(Window):
         if any(values):
             index = values.index(True)
             if index != -1:
-                index = min(index + 3, self.table.n_rows - 1)
+                index = min(index + 3, self.table.rowCount() - 1)
                 self.table.scrollTo(self.table.create_index(index, 0))
 
     def on_reference(self) -> None:
@@ -676,7 +676,7 @@ class ImageElastix3dWindow(Window):
 
                 group_id = None if single_ref else self.registration.images[key_].group_id
                 logger.trace(f"Setting reference image (single_ref={single_ref}; group_id={group_id})")
-                for row in range(self.table.n_rows):
+                for row in range(self.table.rowCount()):
                     key = self.table.get_value(self.TABLE_CONFIG.key, row)
                     model = self.registration.images[key]
                     if group_id is None or group_id == model.group_id:
@@ -715,7 +715,7 @@ class ImageElastix3dWindow(Window):
             model.lock = True
         # update table
         with self.table.block_model():
-            for row in range(self.table.n_rows):
+            for row in range(self.table.rowCount()):
                 key = self.table.get_value(self.TABLE_CONFIG.key, row)
                 model = self.registration.images[key]
                 self.table.set_value(self.TABLE_CONFIG.reference, row, as_icon(model.is_reference))

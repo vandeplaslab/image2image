@@ -446,12 +446,12 @@ class QtModalityItem(QFrame):
     @property
     def color(self) -> np.ndarray:
         """Get color."""
-        return self.color_btn.color
+        return self.color_btn.currentColor()
 
     @property
     def hex_color(self) -> str:
         """Get color."""
-        color = self.color_btn.hex_color
+        color = self.color_btn.currentHexColor()
         if len(color) > 7:  # remove the alpha channel
             color = color[:-2]
         return color.lower()
@@ -476,11 +476,11 @@ class QtModalityItem(QFrame):
     def _on_lock_preprocessing(self, _state: bool = False) -> None:
         """Show image."""
         with suppress(RuntimeError, AttributeError):
-            self._preprocessing_dlg.lock(self.lock_btn.locked)
+            self._preprocessing_dlg.lock(self.lock_btn.isLocked())
 
     def _on_show_image(self, _state: bool = False) -> None:
         """Show image."""
-        self.evt_show.emit(self.modality, self.visible_btn.state)
+        self.evt_show.emit(self.modality, self.visible_btn.currentState())
 
     def _on_change_color(self, _: ty.Any = None) -> None:
         """Change color."""
@@ -538,7 +538,7 @@ class QtModalityItem(QFrame):
                 self.modality,
                 self.hex_color,
                 parent=self,
-                locked=self.lock_btn.locked,
+                locked=self.lock_btn.isLocked(),
                 valis=self.valis,
                 translation_targets=partial(self._parent.get_translation_targets, self.modality),
             )

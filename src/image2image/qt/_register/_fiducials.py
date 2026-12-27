@@ -231,7 +231,7 @@ class FiducialsDialog(QtFramelessTool):
         # reset table data
         self.table.reset_data()
         self.table.add_data(data)
-        if model_index.isValid() and model_index.row() < self.table.n_rows:
+        if model_index.isValid() and model_index.row() < self.table.rowCount():
             self.table.scrollTo(model_index)
         fit_column = self.TABLE_CONFIG.find_col_id("fit")
         if fit_column >= 0:

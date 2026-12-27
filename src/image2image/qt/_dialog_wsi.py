@@ -527,7 +527,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
     def on_update_resolution_of_modality(self, modality: Modality) -> None:
         """Redraw the modality after its pixel size has changed."""
         widget = self.modality_list.get_widget_for_modality(modality)
-        self.on_show_modality(modality, state=widget.visible_btn.state if widget else True)
+        self.on_show_modality(modality, state=widget.visible_btn.currentState() if widget else True)
         logger.trace(f"Updated resolution of modality: {modality.name} ({modality.pixel_size})")
 
     def on_update_colormap(self, modality: Modality, color: np.ndarray):
@@ -799,7 +799,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         for name, modality in modalities.items():
             if name == reference.name:
                 continue
-            if widgets[name].lock_btn.locked:
+            if widgets[name].lock_btn.isLocked():
                 skipped.append(name)
             else:
                 targets.append(modality)
@@ -834,7 +834,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         names = list(self.registration_model.get_image_modalities(with_attachment=False))
         dlg = QtTextReplace(self, names)
         if dlg.exec_() == Qw.QDialog.DialogCode.Accepted:
-            new_names = dlg.new_texts
+            new_names = dlg.newTexts()
             for old_name, new_name in zip(names, new_names, strict=False):
                 if old_name == new_name:
                     continue
@@ -926,7 +926,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         self.CONFIG.update(use_preview=self.use_preview_check.isChecked())
         # self.on_hide_not_previewed_modalities()
         for modality, widget in self.modality_list.model_widget_iter():
-            self.on_show_modality(modality, state=widget.visible_btn.state)  # , overwrite=True)
+            self.on_show_modality(modality, state=widget.visible_btn.currentState())  # , overwrite=True)
 
     def on_hide_not_previewed_modalities(self) -> None:
         """Show only the modalities being previewed when 'Hide others' is on, otherwise restore user's selection."""
@@ -948,7 +948,8 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
 
         if self._visibility_before_hide is None:
             self._visibility_before_hide = {
-                modality.name: widget.visible_btn.state for modality, widget in self.modality_list.model_widget_iter()
+                modality.name: widget.visible_btn.currentState()
+                for modality, widget in self.modality_list.model_widget_iter()
             }
         for modality, widget in self.modality_list.model_widget_iter():
             widget.visible_btn.set_state(modality.name in previewed, trigger=True)
@@ -1022,7 +1023,7 @@ class ImageWsiPluginWidget(Qw.QWidget, BasePluginMixin, SingleViewerPluginMixin)
         preview = self.use_preview_check.isChecked()
         for modality_, widget in self.modality_list.model_widget_iter():
             if modality.name == modality_.name:
-                self.on_show_modality(modality_, state=widget.visible_btn.state, overwrite=not preview)
+                self.on_show_modality(modality_, state=widget.visible_btn.currentState(), overwrite=not preview)
         # restore other modalities if they were hidden while previewing
         self.on_hide_not_previewed_modalities()
 

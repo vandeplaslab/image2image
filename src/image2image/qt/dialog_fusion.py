@@ -181,7 +181,7 @@ class ImageFusionWindow(Window):
                 _worker_class=GeneratorWorker,
             )
             hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-            self.export_btn.active = True
+            self.export_btn.setActive(True)
 
     def on_cancel(self):
         """Cancel processing."""
@@ -240,7 +240,7 @@ class ImageFusionWindow(Window):
                 if text not in ["Exported!", "Ready"]:
                     disabled = True
         hp.disable_widgets(self.export_btn.active_btn, disabled=disabled)
-        self.export_btn.active = disabled
+        self.export_btn.setActive(disabled)
 
     def on_set_output_dir(self):
         """Set output directory."""
@@ -273,7 +273,7 @@ class ImageFusionWindow(Window):
                 continue
             metadata = []
             for scene_index, scene_metadata in reader_metadata.items():
-                channel_ids = [x for x, keep in zip(scene_metadata["channel_ids"], scene_metadata["keep"]) if keep]
+                channel_ids = [x for x, keep in zip(scene_metadata["channel_ids"], scene_metadata["keep"], strict=False) if keep]
                 metadata.append(f"{scene_index}: {channel_ids}")
             self.table.item(row, self.TABLE_CONFIG.metadata).setText("\n".join(metadata))
 

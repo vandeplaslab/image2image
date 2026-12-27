@@ -130,7 +130,6 @@ class AnnotationTable(QtCheckableTableView):
     ) -> None:
         columns = config.header
         config.add("Record", "record", hidden=True, show=False, selectable=False, no_sort=True, sizing="fixed")
-        self.config = config
         super().__init__(parent, config=config, enable_all_check=False, checkable=False)
         model = _TableModel(
             self,
@@ -156,7 +155,7 @@ class AnnotationTable(QtCheckableTableView):
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed)
-        self.header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
         self.filter_widget = QWidget(parent)
         self.filter_column = hp.make_combobox(self.filter_widget, ["All columns", *columns])
         self.filter_edit = hp.make_line_edit(
@@ -179,7 +178,9 @@ class AnnotationTable(QtCheckableTableView):
 
     def sortByColumn(self, column: int, order: Qt.SortOrder | None = None) -> None:
         """Sort the proxy using the requested or current header direction."""
-        QTableView.sortByColumn(self, column, order if order is not None else self.header.sortIndicatorOrder())
+        QTableView.sortByColumn(
+            self, column, order if order is not None else self.horizontalHeader().sortIndicatorOrder()
+        )
 
     def key_at(self, row: int) -> Any:
         """Resolve a displayed row to its stable key after filtering and sorting."""
@@ -229,7 +230,7 @@ class AnnotationTable(QtCheckableTableView):
 
     def set_class_choices(self, labels: list[str]) -> None:
         """Offer valid shared classes when editing the Class column."""
-        column = self.config.find_col_id("class")
+        column = self.tableConfig().find_col_id("class")
         delegate = self.itemDelegateForColumn(column)
         if isinstance(delegate, _ClassDelegate):
             delegate.items = list(labels)

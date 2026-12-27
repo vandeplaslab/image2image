@@ -201,14 +201,14 @@ class SelectChannelsToLoadDialog(QtDialog):
     def on_select_first_channel(self) -> None:
         """Select the first channel only."""
         self.table.uncheck_all_rows()
-        for index in range(self.table.n_rows):
+        for index in range(self.table.rowCount()):
             if self.table.get_value(self.TABLE_CONFIG.index, index) == 0:
                 self.table.set_value(self.TABLE_CONFIG.check, index, True)
 
     def on_select_dapi_channel(self) -> None:
         """Select the first channel only."""
         self.table.uncheck_all_rows()
-        for index in range(self.table.n_rows):
+        for index in range(self.table.rowCount()):
             if "dapi" in self.table.get_value(self.TABLE_CONFIG.channel_name_full, index).lower():
                 self.table.set_value(self.TABLE_CONFIG.check, index, True)
 
