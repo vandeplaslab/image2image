@@ -74,12 +74,11 @@ class Launcher(QtDialog):
         self.setWindowFlags(
             self.windowFlags() | Qt.WindowType.WindowMinimizeButtonHint | Qt.WindowType.WindowMaximizeButtonHint
         )
+        THEMES.set_theme_stylesheet(self)  # the size hint depends on the theme's fonts and borders
         self.resize(self.sizeHint())
         self._ready_timer = QTimer(self)
         self._ready_timer.setInterval(READY_POLL_MS)
         self._ready_timer.timeout.connect(self._check_ready)
-        self._apply_card_style()
-        THEMES.evt_theme_changed.connect(self._apply_card_style)
 
     # noinspection PyAttributeOutsideInit
     def make_panel(self) -> QVBoxLayout:
@@ -141,16 +140,6 @@ class Launcher(QtDialog):
         main_layout.addLayout(footer)
         self.refresh_recent()
         return main_layout
-
-    def _apply_card_style(self) -> None:
-        """Style the app cards with the current theme colours."""
-        foreground = THEMES.get_hex_color("foreground")
-        highlight = THEMES.get_hex_color("highlight")
-        self.setStyleSheet(
-            f"QFrame#app_card {{ border: 1px solid {foreground}; border-radius: 6px; }}"
-            f"QFrame#app_card:hover {{ border: 2px solid {highlight}; }}"
-            "QFrame#app_card QLabel { border: none; }"
-        )
 
     def refresh_recent(self) -> None:
         """Reload the list of recent projects and files."""

@@ -90,3 +90,32 @@ def test_recent_panel_opens_item_in_its_app(qtbot, monkeypatch: pytest.MonkeyPat
     launcher.on_open_recent(launcher.recent_list.item(0).data(256))
     assert len(calls) == 1
     assert [item.tool for item in load_recent()] == ["elastix"]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_card_outline_is_shown_on_hover(qtbot, theme: str) -> None:
+    """The outline must survive the theme stylesheet that is set on the window when the app starts."""
+    from qtextra.config import THEMES
+    from qtpy.QtCore import Qt
+    from qtpy.QtGui import QColor
+
+    from image2image.assets import load_assets
+    from image2image.qt.launcher import AppCard, Launcher
+
+    load_assets()
+    launcher = Launcher(None)
+    qtbot.addWidget(launcher)
+    THEMES.set_theme_stylesheet(launcher, theme)
+    launcher.show()
+    card = launcher.findChildren(AppCard)[0]
+
+    def edge_color() -> str:
+        image = card.grab().toImage()
+        return image.pixelColor(image.width() // 2, 0).name()
+
+    highlight = QColor(THEMES.get_theme_color("highlight", theme)).name()
+    assert card.testAttribute(Qt.WidgetAttribute.WA_Hover)  # otherwise it is not repainted on hover
+    card.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, False)
+    assert edge_color() != highlight
+    card.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+    assert edge_color() == highlight
