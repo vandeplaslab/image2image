@@ -103,11 +103,7 @@ class LocalizationTrials:
             window._set_status(f"Stored {count} blind re-click(s). Analyze to update localization error.")
         elif kind == "decoy" and self._decoys:
             pair.session.decoys = [*pair.session.decoys, *self._decoys]
-            window._dirty = True
-            if pair.id == window._pair_id:
-                window.invalidate()
-            else:
-                window._drop_result(pair.id)
+            window.invalidate(pair.id)
             window._set_status(f"Stored {len(self._decoys)} decoy trial(s). Analyze to update localization error.")
         else:
             window._set_status("Stopped; no trials were completed.")
