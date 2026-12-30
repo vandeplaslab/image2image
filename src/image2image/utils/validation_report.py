@@ -17,7 +17,13 @@ from typing import Any
 
 import numpy as np
 
-from image2image.models.validation import CandidateAnalysis, StudyAnalysis, ValidationAnalysis, ValidationSession
+from image2image.models.validation import (
+    CandidateAnalysis,
+    StudyAnalysis,
+    ValidationAnalysis,
+    ValidationSession,
+    image_name,
+)
 from image2image.utils.validation import CHI2_2D_95, direction_vectors
 
 _METHODS = (
@@ -169,6 +175,25 @@ def _redact_paths(value: Any, sources: tuple[str, ...] = ()) -> Any:
         lambda match: match[0].replace("\\", "/").rsplit("/", 1)[-1],
         value,
     )
+
+
+def _redact_study(study: dict[str, Any], sources: tuple[str, ...]) -> dict[str, Any]:
+    """Omit source directories, numbering images that share a filename so the study can still be opened."""
+    redacted = _redact_paths(study, sources)
+    names = [entry["image"]["path"] for entry in redacted["images"]]
+    numbered = {
+        entry["image"]["path"]: f"image-{index}/{name}"
+        for index, (entry, name) in enumerate(zip(study["images"], names, strict=True), 1)
+        if len({e["image"]["path"] for e, n in zip(study["images"], names, strict=True) if n == name}) > 1
+    }
+    for before, after in zip(study["images"], redacted["images"], strict=True):
+        after["image"]["path"] = numbered.get(before["image"]["path"], after["image"]["path"])
+    for before, after in zip(study["pairs"], redacted["pairs"], strict=True):
+        for role in ("fixed", "moving"):
+            if before["session"][role] is not None:
+                path = before["session"][role]["path"]
+                after["session"][role]["path"] = numbered.get(path, after["session"][role]["path"])
+    return redacted
 
 
 def _source_paths(value: Any) -> tuple[str, ...]:
@@ -947,12 +972,15 @@ def export_validation_study_report(
             sources += _source_paths(pair.analysis.session.model_dump(mode="json"))
     sources = tuple(sorted(set(sources), key=len, reverse=True))
     if not include_paths:
-        study = _redact_paths(study, sources)
+        study = _redact_study(study, sources)
     with TemporaryDirectory(prefix=".i2validate-report-", dir=output_dir.parent) as temporary:
         root = Path(temporary)
         summaries, landmarks, masks, records, sections = [], [], [], [], []
         pdf_sections, figures = [], []
+        sessions = {pair.id: pair.session for pair in analysis.study.pairs}
         for index, pair in enumerate(analysis.pairs, 1):
+            session = sessions[pair.pair_id]
+            images = {"moving_image": image_name(session.moving), "fixed_image": image_name(session.fixed)}
             if not include_paths:
                 pair = replace(
                     pair,
@@ -961,7 +989,7 @@ def export_validation_study_report(
                     error=_redact_paths(pair.error, sources),
                     analysis=_report_snapshot(pair.analysis, sources) if pair.analysis is not None else None,
                 )
-            identity = {"pair_id": pair.pair_id, "moving_image": pair.name}
+            identity = {"pair_id": pair.pair_id, **images}
             status = "complete" if pair.analysis is not None else "failed" if pair.error else "not_analyzed"
             record = {**identity, "status": status, "error": pair.error, "analysis": None}
             sections.append(f"<section><h2>{html.escape(pair.name)}</h2>")
@@ -1014,16 +1042,19 @@ def export_validation_study_report(
             sections.append("</section>")
             records.append(record)
         for filename, rows in (("summary.csv", summaries), ("landmarks.csv", landmarks), ("masks.csv", masks)):
-            columns = list(dict.fromkeys(key for row in rows for key in row)) or ["pair_id", "moving_image"]
+            columns = list(dict.fromkeys(key for row in rows for key in row)) or [
+                "pair_id",
+                "moving_image",
+                "fixed_image",
+            ]
             _write_csv(root / filename, rows, columns)
         payload = {"schema_version": "2.0", "study": study, "pairs": records}
         (root / "results.json").write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         (root / "session.i2validate.json").write_text(json.dumps(study, indent=2) + "\n", encoding="utf-8")
         overview = [
-            {"moving_image": record["moving_image"], "status": record["status"], "error": record["error"]}
-            for record in records
+            {key: record[key] for key in ("moving_image", "fixed_image", "status", "error")} for record in records
         ]
-        body = "<h2>Study overview</h2><p>Each moving image is evaluated against the shared fixed reference. "
+        body = "<h2>Study overview</h2><p>Each moving image is evaluated against the fixed image of its pair. "
         body += "Measurements are not pooled across image pairs.</p>" + _table(overview) + "".join(sections)
         document = _document("Registration validation study", body, include_paths)
         (root / "report.html").write_text(document, encoding="utf-8")

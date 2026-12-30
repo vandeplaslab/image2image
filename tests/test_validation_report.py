@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from image2image.models.validation import PairAnalysis, StudyAnalysis, ValidationPair, ValidationStudy
-from image2image.utils.validation import analyze_validation_session
+from image2image.utils.validation import analyze_validation_session, load_validation_study
 from image2image.utils.validation_report import (
     _redact_paths,
     export_validation_report,
@@ -58,6 +58,25 @@ def test_report_layout_pdf_and_privacy(tmp_path: Path, include_paths: bool) -> N
     ):
         for key in original_maps.files:
             np.testing.assert_array_equal(exported[key], original_maps[key])
+
+
+def test_exported_study_opens_when_images_share_a_filename(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    for role in ("fixed", "moving"):
+        image = getattr(session, role)
+        path = tmp_path / f"private-{role}" / "image.ome.tiff"
+        path.parent.mkdir()
+        path.write_bytes(Path(image.path).read_bytes())
+        image.path = str(path)
+    session.candidates = []
+    study = ValidationStudy(pairs=[ValidationPair(session=session)])
+    outcome = PairAnalysis(study.pairs[0].id, study.pairs[0].name)
+    report = export_validation_study_report(StudyAnalysis(study, [outcome]), tmp_path / "report", include_paths=False)
+    [exported] = report.parent.glob("*.i2validate.json")
+    loaded, _changes = load_validation_study(exported)
+    assert [entry.image.path for entry in loaded.images] == ["image-1/image.ome.tiff", "image-2/image.ome.tiff"]
+    assert loaded.pairs[0].session.fixed is loaded.images[0].image
+    assert "private-" not in exported.read_text()
 
 
 def test_study_report_privacy_and_pair_statuses(tmp_path: Path) -> None:

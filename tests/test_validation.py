@@ -35,6 +35,7 @@ from image2image.utils.validation import (
     inspect_validation_image,
     landmark_errors,
     landmark_exclusions,
+    landmarks_csv_reversed,
     load_validation_session,
     load_validation_study,
     load_validation_transform,
@@ -45,6 +46,7 @@ from image2image.utils.validation import (
     validation_contrast_limits,
     validation_image_pyramid,
 )
+from image2image.utils.validation_pairs import swap_session
 from image2image.utils.validation_report import export_validation_report, export_validation_study_report
 
 
@@ -494,7 +496,10 @@ def make_validation_study(tmp_path: Path) -> ValidationStudy:
     second = first.model_copy(deep=True)
     second.fixed, second.moving, second.candidates = fixed, moving, [candidate]
     second.landmarks[0].moving = (26, 32)
-    return ValidationStudy(pairs=[ValidationPair(session=first), ValidationPair(session=second)])
+    study = ValidationStudy(pairs=[ValidationPair(session=first), ValidationPair(session=second)])
+    for entry, group in zip(study.images, ("Fixed", "Moving", "Moving"), strict=True):
+        entry.group = group
+    return study
 
 
 def test_study_roundtrip_legacy_and_shared_reference(tmp_path: Path) -> None:
@@ -506,15 +511,51 @@ def test_study_roundtrip_legacy_and_shared_reference(tmp_path: Path) -> None:
     legacy, changes = load_validation_study(legacy_path)
     assert len(legacy.pairs) == 1 and legacy.pairs[0].session == study.pairs[0].session
     assert not changes
+    # Pairs share one record per image, so a calibration edit reaches every pair.
+    assert loaded.pairs[0].session.fixed is loaded.pairs[1].session.fixed is loaded.images[0].image
     invalid = study.model_copy(deep=True)
-    invalid.pairs[1].session.fixed.geometry.spacing = (3, 3)
-    with pytest.raises(ValueError, match="same fixed image"):
+    conflicting = invalid.pairs[1].session.fixed.model_copy(deep=True)
+    conflicting.geometry.spacing = (3, 3)
+    invalid.pairs[1].session.fixed = conflicting
+    with pytest.raises(ValueError, match="same calibration"):
         save_validation_study(path, invalid)
     assert load_validation_study(path)[0] == study
     payload = study.model_dump()
     payload["pairs"][1]["id"] = payload["pairs"][0]["id"]
     with pytest.raises(ValueError, match="unique"):
         ValidationStudy.model_validate(payload)
+
+
+def test_older_study_keeps_its_pairs(tmp_path: Path) -> None:
+    study = make_validation_study(tmp_path)
+    payload = study.model_dump(mode="json")
+    payload["schema_version"] = "2.2"
+    payload.pop("images")
+    itself = json.loads(json.dumps(payload["pairs"][0]))
+    itself["id"] = "itself"
+    itself["session"]["moving"] = itself["session"]["fixed"]
+    payload["pairs"].append(itself)
+    path = tmp_path / "old.i2validate.json"
+    path.write_text(json.dumps(payload))
+    loaded, changes = load_validation_study(path)
+    assert [entry.group for entry in loaded.images] == ["Fixed", "Moving", "Moving"]
+    assert loaded == study
+    assert len(changes) == 1 and "compares an image with itself" in changes[0]
+
+
+def test_reversed_landmark_csv_is_recognised_and_swapped(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    path = tmp_path / "landmarks.csv"
+    session.landmark_units = "px"
+    export_validation_landmarks(path, session)
+    assert "fixed.ome.tiff,moving.ome.tiff" in path.read_text()
+    assert not landmarks_csv_reversed(path, session)
+    session.candidates = []
+    original = session.model_copy(deep=True)
+    swap_session(session)
+    assert landmarks_csv_reversed(path, session)
+    assert import_validation_landmarks(path, session, "px", swap=True) == session.landmarks
+    assert import_validation_landmarks(path, original, "px") == original.landmarks
 
 
 def test_study_analysis_failure_isolation_and_export(tmp_path: Path) -> None:
@@ -534,6 +575,8 @@ def test_study_analysis_failure_isolation_and_export(tmp_path: Path) -> None:
     with (report.parent / "summary.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert [row["pair_id"] for row in rows] == [pair.id for pair in study.pairs]
+    assert [row["fixed_image"] for row in rows] == ["fixed.ome.tiff"] * 2
+    assert [row["moving_image"] for row in rows] == ["moving.ome.tiff", "moving-second.ome.tiff"]
     assert rows[0]["status"] == "failed" and float(rows[1]["validation_rms_um"]) == 10
     payload = json.loads((report.parent / "results.json").read_text())
     for record in payload["pairs"]:

@@ -14,7 +14,7 @@ from click.testing import CliRunner
 from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from qtpy.QtGui import QDragEnterEvent, QDropEvent, QTextDocument
-from qtpy.QtWidgets import QApplication, QComboBox, QDialog, QInputDialog, QPushButton, QTabWidget
+from qtpy.QtWidgets import QApplication, QDialog, QInputDialog, QTabWidget
 
 from image2image.cli import cli
 from image2image.models.validation import (
@@ -30,8 +30,6 @@ from image2image.utils.validation import (
     analyze_validation_session,
     discover_validation_candidates,
     inspect_validation_image,
-    landmark_exclusions,
-    load_validation_transform,
     save_validation_session,
     save_validation_study,
 )
@@ -69,28 +67,41 @@ def _drop_paths(window: ImageValidationWindow, paths: list[Path | str]) -> QDrop
     return drop
 
 
-def test_drop_images_uses_shared_reference_and_moving_pairs(
+def _load_images(window: ImageValidationWindow, monkeypatch: pytest.MonkeyPatch, *paths: Path | str) -> None:
+    """Choose image files through the load button, accepting their calibration."""
+    monkeypatch.setattr(
+        "image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: ([str(p) for p in paths], "")
+    )
+    monkeypatch.setattr(QDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
+    window.load_btn.click()
+
+
+def _copies(source: Path | str, *names: str) -> list[Path]:
+    paths = [Path(source).with_name(f"{name}.ome.tiff") for name in names]
+    for path in paths:
+        path.write_bytes(Path(source).read_bytes())
+    return paths
+
+
+def _column(window: ImageValidationWindow, column: int) -> list[str]:
+    return [window.pair_table.item(row, column).text() for row in range(window.pair_table.rowCount())]
+
+
+def test_drop_images_lists_every_pair(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from qtextra.widgets.qt_select_one import QtScrollablePickOption
-
     window = validation_window
     source = make_validation_session(tmp_path)
-    choices = iter(("fixed", "moving"))
-
-    def select(dialog: QtScrollablePickOption) -> QDialog.DialogCode:
-        dialog.option = next(choices)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(QtScrollablePickOption, "exec", select)
     monkeypatch.setattr(window, "_confirm_calibration", lambda _image: True)
-    other = tmp_path / "other.ome.tiff"
-    other.write_bytes(Path(source.moving.path).read_bytes())
+    [other] = _copies(source.moving.path, "other")
     assert _drop_paths(window, [source.fixed.path]).isAccepted()
+    assert window.pair_table.rowCount() == 0 and window.session.fixed is not None
     assert _drop_paths(window, [source.moving.path, other]).isAccepted()
-    assert len(window.study.pairs) == 2
-    assert all(pair.session.fixed.path == source.fixed.path for pair in window.study.pairs)
-    assert [pair.session.moving.path for pair in window.study.pairs] == [source.moving.path, str(other)]
+    assert _column(window, 0) == ["moving.ome.tiff", "other.ome.tiff", "other.ome.tiff"]
+    assert _column(window, 1) == ["fixed.ome.tiff", "fixed.ome.tiff", "moving.ome.tiff"]
+    assert set(_column(window, 2)) == {"Already aligned"}
+    assert _drop_paths(window, [other]).isAccepted()
+    assert window.pair_table.rowCount() == 3 and "already loaded" in window.statusbar.currentMessage()
     assert all(not view.widget.acceptDrops() for view in (*window.views, window.result_view))
 
 
@@ -114,8 +125,8 @@ def test_drop_native_inputs(
             else save_validation_session(tmp_path / "study", session)
         )
     assert _drop_paths(window, [path]).isAccepted()
-    assert all(pair.session.fixed and pair.session.moving and pair.session.candidates for pair in window.study.pairs)
-    assert len(window.study.pairs) == (2 if is_project else 1)
+    assert all(pair.session.fixed and pair.session.moving for pair in window.study.pairs)
+    assert _column(window, 2) == (["Registered", "Registered", "No registration"] if is_project else ["Registered"])
     if kind == "study":
         assert window._session_path == path and not window._dirty
         assert len(window.session.landmarks) == 2
@@ -141,25 +152,6 @@ def test_drop_rejects_invalid_batches(validation_window: ImageValidationWindow, 
     assert not _drop_paths(window, paths).isAccepted()
     assert window.study.model_dump() == before
     assert "Drop" in window.statusbar.currentMessage()
-
-
-@pytest.mark.parametrize("choice", ["cancel", "fixed"])
-def test_drop_cancel_and_multiple_fixed_images_preserve_study(
-    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str
-) -> None:
-    from qtextra.widgets.qt_select_one import QtScrollablePickOption
-
-    window = validation_window
-    session = make_validation_session(tmp_path)
-
-    def select(dialog: QtScrollablePickOption) -> QDialog.DialogCode:
-        dialog.option = choice
-        return QDialog.DialogCode.Rejected if choice == "cancel" else QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(QtScrollablePickOption, "exec", select)
-    before = window.study.model_dump()
-    assert not _drop_paths(window, [session.fixed.path, session.moving.path]).isAccepted()
-    assert window.study.model_dump() == before and not window._dirty
 
 
 def test_drop_study_checks_unsaved_changes_and_busy_state(
@@ -383,12 +375,12 @@ def test_study_switching_keeps_results_and_invalidates_only_edited_pair(
     assert len(window._results) == 2, window.statusbar.currentMessage()
     assert window.analysis.candidates[0].validation["rms"] == 5
     directory = Path(window._result_directory.name)
-    window.pair_selector.setCurrentIndex(1)
+    window.pair_table.selectRow(1)
     assert window.analysis.candidates[0].validation["rms"] == 10
     assert first_reader.fh is None
     window.downsample.setValue(2)
     assert window.analysis is None and len(window._results) == 1 and directory.exists()
-    window.pair_selector.setCurrentIndex(0)
+    window.pair_table.selectRow(0)
     assert window.analysis.candidates[0].validation["rms"] == 5
     window.downsample.setValue(2)
     assert not window._results and not directory.exists()
@@ -454,6 +446,8 @@ def test_rgb_pyramid_channel_selection(validation_window: ImageValidationWindow,
     window.channels[0].setCurrentText("G")
     assert window.views[0].viewer.layers["Image"].gamma == 1.8
     legacy = window.study.model_dump()
+    legacy.pop("images")
+    legacy["schema_version"] = "2.2"
     saved_image = legacy["pairs"][0]["session"]["fixed"]
     saved_image.pop("display_channel")
     saved_image.pop("is_rgb")
@@ -477,7 +471,7 @@ def test_reader_reopens_when_scene_changes_and_cancelled_add_keeps_study(
     assert window._readers[1] is not reader and reader.fh is None
     monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: ([], ""))
     pair_id = window._pair_id
-    window.add_moving_image()
+    window.choose_images()
     assert len(window.study.pairs) == 1 and window._pair_id == pair_id
 
 
@@ -542,25 +536,16 @@ def test_direct_image_analysis_and_section_controls(
     window = validation_window
     source = make_validation_session(tmp_path)
     Path(source.candidates[0].path).unlink()
-    paths = iter((source.fixed.path, source.moving.path))
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileName", lambda *_args: (next(paths), ""))
-    monkeypatch.setattr(
-        "image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: ([next(paths)], "")
-    )
-    monkeypatch.setattr(QDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
-    window.choose_image(0)
-    window.choose_image(1)
-    assert window.session.candidates == []
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
+    assert window.session.candidates == [] and _column(window, 2) == ["Already aligned"]
     window.begin_pair()
     window._pair_click(0, None, SimpleNamespace(type="mouse_press", button=1, position=(0, 24, 20)))
     window._pair_click(1, None, SimpleNamespace(type="mouse_press", button=1, position=(0, 28, 23)))
-    assert window.pair_selector.parent() is window.image_sections[1]
-    assert all(
-        button.parent() is section
-        for button, section in zip(window.geometry_buttons, window.image_sections, strict=True)
-    )
+    assert _column(window, 3) == ["1"] and _column(window, 4) == [""]
     window.start_analysis()
+    assert not window.load_btn.isEnabled() and not window.swap_btn.isEnabled()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window.load_btn.isEnabled() and _column(window, 4) == ["Yes"]
     assert window.analysis is not None, window.statusbar.currentMessage()
     assert window.analysis.candidates[0].validation["rms"] == 5
     assert window.summary_table.item(0, 4).text() == "5"
@@ -585,7 +570,8 @@ def test_geometry_edit_remaps_native_annotations_and_invalidates_shared_results(
 
     with monkeypatch.context() as patcher:
         patcher.setattr(window, "_confirm_calibration", confirm)
-        window.geometry_buttons[0].click()
+        window.image_table.selectRow(0)
+        window.edit_image_btn.click()
     assert not window._results
     assert window.views[0].viewer.layers["Image"].gamma == 1.7
     for pair, coordinates in zip(window.study.pairs, original, strict=True):
@@ -599,30 +585,37 @@ def test_geometry_edit_remaps_native_annotations_and_invalidates_shared_results(
     assert len(window._results) == 2 and not window._failures, window.statusbar.currentMessage()
 
 
-def test_remove_last_moving_and_shared_fixed_images(
+def test_removing_images_lists_and_removes_their_pairs(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = validation_window
-    source = make_validation_session(tmp_path)
-    window.open_path(source.candidates[0].path)
-    monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", lambda *_args: True)
-    fixed_reader, moving_reader = window._readers
-    window.remove_moving_btn.click()
-    assert window.session.moving is None and window.session.fixed is not None
-    assert window._readers[1] is None and moving_reader.fh is None
-    assert window._readers[0] is fixed_reader
-    assert not window.session.candidates and not window.session.landmarks
-    assert "Image" not in window.views[1].viewer.layers
-    window.open_path(source.candidates[0].path)
-    window.remove_image_buttons[0].click()
-    assert window.session.fixed is None and window.session.moving is not None
-    assert window._readers[0] is None and fixed_reader.fh is None
-    assert not window.session.candidates and not window.session.landmarks
-    assert Path(source.fixed.path).exists() and Path(source.moving.path).exists()
     window.open_path(save_validation_study(tmp_path / "multiple", make_validation_study(tmp_path)))
-    window.remove_fixed_image()
-    assert all(pair.session.fixed is None and pair.session.moving is not None for pair in window.study.pairs)
-    assert all(not pair.session.candidates and not pair.session.landmarks for pair in window.study.pairs)
+    paths = [Path(entry.image.path) for entry in window.study.images]
+    before = window.study.model_dump()
+    prompts = []
+
+    def confirm(_parent: object, message: str) -> bool:
+        prompts.append(message)
+        return len(prompts) > 1
+
+    monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", confirm)
+    fixed_reader, moving_reader = window._readers
+    window.image_table.selectRow(1)
+    window.remove_image_btn.click()
+    assert window.study.model_dump() == before
+    assert "moving.ome.tiff -> fixed.ome.tiff (2 landmarks)" in prompts[0].replace("&gt;", ">")
+    window.remove_image_btn.click()
+    assert _column(window, 0) == ["moving-second.ome.tiff"] and len(window.study.images) == 2
+    assert window.session.candidates and window._readers[0] is fixed_reader and moving_reader.fh is None
+    window.image_table.selectRow(0)
+    window.remove_image_btn.click()
+    assert window.pair_table.rowCount() == 0 and len(window.study.images) == 1
+    assert not window.session.candidates and not window.session.landmarks
+    assert None in window._readers and fixed_reader.fh is None
+    window.image_table.selectRow(0)
+    window.remove_image_btn.click()
+    assert window.study.images == [] and window._readers == [None, None] and len(prompts) == 3
+    assert all(path.exists() for path in paths)
 
 
 def test_analysis_layout_help_and_escaped_messages(validation_window: ImageValidationWindow) -> None:
@@ -675,58 +668,55 @@ def test_all_elastix_paths_navigation_and_duplicate_import(
     monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", lambda *_args: True)
     path = make_elastix_project(tmp_path, multiple=True)
     window.open_path(path)
-    assert len(window.study.pairs) == window.candidate_list.count() == 2
-    assert [len(pair.session.candidates) for pair in window.study.pairs] == [1, 1]
+    statuses = ["Registered", "Registered", "No registration"]
+    assert _column(window, 2) == statuses
     window.open_path(path)
-    assert len(window.study.pairs) == window.candidate_list.count() == 2
+    assert _column(window, 2) == statuses and len(window.study.pairs) == 3
     assert "skipped duplicate" in window.statusbar.currentMessage()
     window.start_analysis_all()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     assert len(window._results) == 2 and not window._failures, window.statusbar.currentMessage()
+    assert _column(window, 4) == ["Yes", "Yes", ""]
     first_id = window._pair_id
-    window.candidate_list.setCurrentRow(1)
-    assert window.pair_selector.currentIndex() == 1 and window._pair_id != first_id
+    window.pair_table.selectRow(1)
+    assert window._pair_id != first_id
     assert window.result_candidate.currentData() == window.session.candidates[0].id
+    assert window.registration_combo.currentData() == window.session.candidates[0].id
     assert window.analysis is window._results[window._pair_id]
     window.views[1].viewer.layers["Image"].gamma = 1.9
-    window.pair_selector.setCurrentIndex(0)
-    assert window.candidate_list.currentRow() == 0
-    window.candidate_list.setCurrentRow(1)
+    window.pair_table.selectRow(0)
+    assert window._pair_id == first_id
+    window.pair_table.selectRow(1)
     assert window.views[1].viewer.layers["Image"].gamma == 1.9
     window.remove_candidate()
-    assert window.candidate_list.count() == 1 and not window.session.candidates
+    assert not window.session.candidates and window._pair_status() == "aligned"
     assert first_id in window._results and len(window.study.pairs[0].session.candidates) == 1
 
 
-def test_elastix_shared_reference_filter_and_failed_paths(
+def test_project_with_several_fixed_images_imports_every_valid_path(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = make_elastix_project(tmp_path, multiple=True)
     config_path = path / "project.config.json"
     config = json.loads(config_path.read_text())
-    other_fixed = tmp_path / "other-fixed.ome.tiff"
-    other_fixed.write_bytes((tmp_path / "fixed.ome.tiff").read_bytes())
+    [other_fixed] = _copies(tmp_path / "fixed.ome.tiff", "other-fixed")
     config["modalities"]["other-fixed"] = {**config["modalities"]["fixed"], "path": str(other_fixed)}
-    config["modalities"]["other-moving"] = {**config["modalities"]["moving"]}
-    config["registration_paths"]["other"] = {"source": "other-moving", "target": "other-fixed"}
+    config["registration_paths"]["other"] = {"source": "moving", "target": "other-fixed"}
     config["registration_paths"]["missing"] = {"source": "missing", "target": "fixed"}
     config_path.write_text(json.dumps(config))
-    prompts = []
-
-    def choose_reference(*args: object, **kwargs: object) -> tuple[str, bool]:
-        prompts.append(args[1])
-        return args[3][0], True
-
-    monkeypatch.setattr(QInputDialog, "getItem", choose_reference)
+    transforms = next(path.glob("**/moving_to_fixed_transformations.json"), None)
+    if transforms is not None:
+        transforms.with_name("moving_to_other-fixed_transformations.json").write_bytes(transforms.read_bytes())
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_args, **_kwargs: pytest.fail("No prompt is expected"))
     window = validation_window
     window.open_path(path)
-    assert prompts == ["Choose shared fixed reference"]
-    assert len(window.study.pairs) == window.candidate_list.count() == 2
-    assert "incompatible fixed reference" in window.statusbar.currentMessage()
+    registered = [pair for pair in window.study.pairs if pair.session.candidates]
+    assert [Path(pair.session.fixed.path).name for pair in registered].count("other-fixed.ome.tiff") == 1
+    assert len(registered) == 3 and len(window.study.images) == 4 and window.pair_table.rowCount() == 6
     assert "missing to fixed" in window.statusbar.currentMessage()
     before = window.study.model_dump()
     window.open_path(path)
-    assert window.study.model_dump() == before and len(prompts) == 1
+    assert window.study.model_dump() == before
     assert "skipped duplicate" in window.statusbar.currentMessage()
 
 
@@ -739,70 +729,196 @@ def test_cancelled_bulk_import_preserves_live_study(
     monkeypatch.setattr(window, "_confirm_calibration", lambda image: "moving-second" not in image.path)
     window.open_path(path)
     assert window.study.model_dump() == before and window._generation == generation
-    assert not window._dirty and not window.candidate_list.count()
+    assert not window._dirty and not window.pair_table.rowCount()
 
 
-@pytest.mark.parametrize("accept", [False, True])
-def test_landmark_copy_offer_preserves_flags_and_pair_isolation(
-    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accept: bool
-) -> None:
-    study = make_validation_study(tmp_path)
-    study.pairs[0].session.landmarks[0].enabled = False
-    study.pairs[0].session.landmarks[0].note = "Check this location"
-    study.pairs[1].session.landmarks = []
-    window = validation_window
-    window.open_path(save_validation_study(tmp_path / "copy-study", study))
-    source = window.session
-    window._results[window._pair_id] = analyze_validation_session(source, tmp_path / "source-result")
-    source_id = window._pair_id
-    prompts = []
-
-    def offer(dialog: QDialog) -> QDialog.DialogCode:
-        prompts.append(dialog.findChild(QComboBox).currentText())
-        return QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
-
-    monkeypatch.setattr(QDialog, "exec", offer)
-    window.candidate_list.setCurrentRow(1)
-    assert prompts == [study.pairs[0].name]
-    assert window.pair_selector.currentIndex() == 1 and source_id in window._results
-    if accept:
-        assert [point.enabled for point in window.session.landmarks] == [False, True]
-        assert window.session.landmarks[0].note == source.landmarks[0].note
-        assert window.session.landmarks[0].id != source.landmarks[0].id
-        transform = load_validation_transform(window.session.candidates[0], window.session)
-        exclusions = landmark_exclusions(window.session, [transform])
-        assert exclusions[window.session.landmarks[1].id] == "Reuses a known fitting landmark"
-        window.session.landmarks[0].note = "Changed independently"
-        assert source.landmarks[0].note == "Check this location"
-        assert window._pair_id not in window._results and window._dirty
-    else:
-        assert not window.session.landmarks and not window._dirty
-
-
-def test_landmark_copy_source_selection_and_no_overwrite(
+def test_reused_points_need_only_the_other_side(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    study = make_validation_study(tmp_path)
-    target = ValidationPair(session=study.pairs[1].session.model_copy(deep=True, update={"landmarks": []}))
-    study.pairs.append(target)
     window = validation_window
-    window.open_path(save_validation_study(tmp_path / "copy-sources", study))
-    window.pair_selector.setCurrentIndex(1)
+    source = make_validation_session(tmp_path)
+    [third] = _copies(source.moving.path, "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, third)
+    assert not window.reuse_btn.isEnabled()
+    window.begin_pair()
+    for fixed, moving in (((20, 24), (23, 28)), ((30, 34), (33, 38)), ((40, 44), (43, 48))):
+        _click(window, 0, fixed)
+        _click(window, 1, moving)
+    first = window.session
+    first.landmarks[0].note = "Vessel branch"
+    snapshot = first.model_dump()
+    window.pair_table.selectRow(1)
+    assert not window.session.landmarks and window.reuse_btn.isEnabled()
+    window.reuse_points()
+    assert "3 point(s) left" in window.statusbar.currentMessage()
+    _click(window, 0, (10, 10))  # The shared side is already placed.
+    assert not window.session.landmarks
+    _click(window, 1, (21, 25))
+    window.skip_reused_point()
+    _click(window, 1, (41, 45))
+    assert [(p.id, p.fixed, p.moving) for p in window.session.landmarks] == [
+        (first.landmarks[0].id, (20, 24), (21, 25)),
+        (first.landmarks[2].id, (40, 44), (41, 45)),
+    ]
+    assert window.session.landmarks[0].note == "Vessel branch"
+    assert not window._adding_pair and not window._reuse and first.model_dump() == snapshot
+    # The remaining point can be continued later, and Esc stops without storing anything.
+    window.reuse_points()
+    assert "1 point(s) left" in window.statusbar.currentMessage()
+    window.cancel_pair()
+    assert not window._reuse and len(window.session.landmarks) == 2
+    window.undo_stack.undo()
+    assert len(window.session.landmarks) == 1
+
+
+def test_reused_points_can_be_shared_by_the_moving_image(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [third] = _copies(source.moving.path, "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, third)
+    for row in (0, 1):
+        window.pair_table.selectRow(row)
+        window.begin_pair()
+        _click(window, 0, (20, 24))
+        _click(window, 1, (23 + row, 28))
+    window.pair_table.selectRow(2)
+    options = []
+
+    def choose(_parent: object, _title: str, _label: str, items: list[str], **_kwargs: object) -> tuple[str, bool]:
+        options.extend(items)
+        return items[1], True
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    window.reuse_points()
+    assert len(options) == 2 and "on the moving image" in options[1]
+    _click(window, 0, (12, 13))
+    assert window.session.landmarks[0].fixed == (12, 13) and window.session.landmarks[0].moving == (24, 28)
+
+
+def test_groups_and_role_choices_decide_the_listed_pairs(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    names = [f"s{slide}-{i}" for slide, count in ((1, 3), (2, 4)) for i in range(count)]
+    _load_images(window, monkeypatch, *_copies(source.fixed.path, *names))
+    assert window.pair_table.rowCount() == 21
+    for rows, group in ((range(3), "Slide 1"), (range(3, 7), "Slide 2")):
+        window.image_table.clearSelection()
+        for row in rows:
+            for column in range(window.image_table.columnCount()):
+                window.image_table.item(row, column).setSelected(True)
+        window.set_image_group(group)
+    assert window.pair_table.rowCount() == 12
+    assert all(
+        a.startswith("s2") and b.startswith("s1") for a, b in zip(_column(window, 0), _column(window, 1), strict=False)
+    )
+    # The image of one card cannot be chosen in the other.
+    fixed, moving = window.image_combos
+    assert not moving.model().item(fixed.currentIndex()).isEnabled()
+    assert not fixed.model().item(moving.currentIndex()).isEnabled()
+    moving.setCurrentIndex(5)
+    assert Path(window.session.moving.path).name == "s2-2.ome.tiff" and window.pair_table.rowCount() == 12
+    # Choosing two images of one group adds that pair on request.
+    moving.setCurrentIndex(1)
+    assert Path(window.session.moving.path).name == "s1-1.ome.tiff" and window.pair_table.rowCount() == 13
+    # Choosing the images of an existing pair in reverse turns it instead of listing it twice.
+    fixed.setCurrentIndex(4)
+    assert [Path(image.path).name for image in (window.session.fixed, window.session.moving)] == [
+        "s2-1.ome.tiff",
+        "s1-1.ome.tiff",
+    ]
+    assert window.pair_table.rowCount() == 13
+
+
+def test_swap_moves_annotations_and_clears_results(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
+    window.begin_pair()
+    _click(window, 0, (20, 24))
+    _click(window, 1, (23, 28))
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window.analysis is not None, window.statusbar.currentMessage()
+    before = window.session.model_dump()
+    window.swap_btn.click()
+    assert window.session.landmarks[0].fixed == (23, 28) and window.analysis is None and not window._results
+    assert _column(window, 0) == ["fixed.ome.tiff"]
+    np.testing.assert_array_equal(window.point_layers[0].data, [[28, 23]])
+    window.swap_btn.click()
+    assert window.session.model_dump() == before
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_registration_import_meets_a_pair_in_the_opposite_direction(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registered: bool
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    path = source.candidates[0].path
+    if registered:
+        window.open_path(path)
+        assert not window.swap_btn.isEnabled()
+        images = window.session.moving, window.session.fixed
+        window._open_pair(*images)
+        assert "shown in that direction" in window.statusbar.currentMessage()
+        assert window.session.fixed is images[1] and len(window.study.pairs) == 1
+        return
+    _load_images(window, monkeypatch, source.moving.path, source.fixed.path)
+    window.begin_pair()
+    _click(window, 0, (23, 28))
+    _click(window, 1, (20, 24))
+    pair_id = window._pair_id
+    window.open_path(path)
+    assert window._pair_id == pair_id and _column(window, 2) == ["Registered"]
+    assert Path(window.session.fixed.path).name == "fixed.ome.tiff"
+    assert window.session.landmarks[0].fixed == (20, 24) and window.session.landmarks[0].moving == (23, 28)
+
+
+def test_unregistered_pairs_are_blocked_until_confirmed_as_aligned(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    window = validation_window
+    window.open_path(make_elastix_project(tmp_path, multiple=True))
+    window.pair_table.selectRow(2)
+    assert window._pair_status() == "unregistered" and "No registration" in window.evidence_label.text()
+    assert window.registration_combo.currentText() == "None" and window._transform_key() is None
+    window.start_analysis()
+    assert not window._workers and "Compare as aligned" in window.statusbar.currentMessage()
+    window.align_btn.click()
+    assert _column(window, 2) == ["Registered", "Registered", "Already aligned"]
+    path = save_validation_study(tmp_path / "aligned", window.study)
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window.analysis is not None, window.statusbar.currentMessage()
+    window._dirty = False
+    window.open_path(path)
+    assert "Already aligned" in _column(window, 2)
+
+
+def test_mask_is_offered_to_pairs_sharing_its_image(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [third] = _copies(source.moving.path, "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, third)
     prompts = []
-
-    def offer(dialog: QDialog) -> QDialog.DialogCode:
-        selector = dialog.findChild(QComboBox)
-        prompts.append((selector.count(), selector.currentIndex()))
-        selector.setCurrentIndex(0)
-        return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(QDialog, "exec", offer)
-    window.pair_selector.setCurrentIndex(2)
-    assert prompts == [(2, 1)]
-    assert window.session.landmarks[0].moving == study.pairs[0].session.landmarks[0].moving
-    window.pair_selector.setCurrentIndex(0)
-    window.pair_selector.setCurrentIndex(2)
-    assert len(prompts) == 1
+    monkeypatch.setattr(
+        "image2image.qt.dialog_validate.hp.confirm", lambda _parent, message: prompts.append(message) or True
+    )
+    path = tmp_path / "mask.tiff"
+    tifffile.imwrite(path, np.ones((32, 40), dtype=np.uint8))
+    window.set_mask(1, inspect_validation_image(path, (2, 2)))
+    first, second, third_pair = (pair.session for pair in window.study.pairs)
+    assert len(prompts) == 1 and "moving.ome.tiff" in prompts[0]
+    assert first.moving_mask is not None and third_pair.fixed_mask is not None
+    assert second.fixed_mask is None and second.moving_mask is None and third_pair.moving_mask is None
 
 
 def test_rgb_display_during_analysis_keeps_measurements_and_native_background(
@@ -812,8 +928,9 @@ def test_rgb_display_during_analysis_keeps_measurements_and_native_background(
     path = tmp_path / "histology.ome.tiff"
     pixels = np.broadcast_to(np.array([11, 77, 203], dtype=np.uint8), (32, 40, 3)).copy()
     tifffile.imwrite(path, pixels, photometric="rgb", metadata={"axes": "YXS"})
-    image = inspect_validation_image(path, (2, 3))
-    source.fixed, source.moving, source.candidates = image, image.model_copy(deep=True), []
+    [copy] = _copies(path, "histology-second")
+    source.fixed, source.moving = (inspect_validation_image(name, (2, 3)) for name in (path, copy))
+    source.candidates = []
     window = validation_window
     window.open_path(save_validation_session(tmp_path / "rgb-analysis", source))
     qtbot.wait(30)
@@ -936,75 +1053,50 @@ def test_validation_zero_errors_have_real_values_and_visible_color_scale(
     assert list(layer.text.values) == ["independent: 0 um"]
 
 
-def test_single_moving_load_button_accepts_multiple_and_additional_images(
+def test_load_button_accepts_multiple_and_additional_images(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    study = make_validation_study(tmp_path)
     window = validation_window
-    window.session.fixed = study.pairs[0].session.fixed.model_copy(deep=True)
-    window._refresh_inputs()
-    window._load_views()
-    fixed_reader = window._readers[0]
-    paths = [pair.session.moving.path for pair in study.pairs]
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: (paths, ""))
-    monkeypatch.setattr(window, "_confirm_calibration", lambda _image: True)
-    buttons = window.image_sections[1].findChildren(QPushButton)
-    assert not any(button.text() == "Add moving image..." for button in buttons)
-    load = next(button for button in buttons if button.text() == "Load moving image...")
-    load.click()
-    assert len(window.study.pairs) == window.pair_selector.count() == 2
-    assert window.session.moving.path == paths[0]
-    assert all(pair.session.fixed.geometry == window.session.fixed.geometry for pair in window.study.pairs)
-    assert window._readers[0] is fixed_reader
+    source = make_validation_session(tmp_path)
+    second, third = _copies(source.moving.path, "second", "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
+    readers, session = list(window._readers), window.session
+    _load_images(window, monkeypatch, second, third)
+    assert len(window.study.pairs) == window.pair_table.rowCount() == 6
+    assert window.session is session and window._readers == readers
     previous = list(window.study.pairs)
-    third = tmp_path / "moving-third.ome.tiff"
-    third.write_bytes(Path(paths[0]).read_bytes())
-    paths[:] = [str(third)]
-    load.click()
-    assert len(window.study.pairs) == 3 and window.session.moving.path == str(third)
-    assert all(window.study.pairs[i] is pair for i, pair in enumerate(previous))
+    _load_images(window, monkeypatch, second)
+    assert all(a is b for a, b in zip(window.study.pairs, previous, strict=True))
 
 
-def test_moving_load_preserves_annotated_pairs_and_selects_loaded_images(
+def test_loading_images_preserves_annotated_pairs_and_results(
     validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    study = make_validation_study(tmp_path)
     window = validation_window
-    window.open_path(save_validation_study(tmp_path / "load-pairs", study))
+    window.open_path(save_validation_study(tmp_path / "load-pairs", make_validation_study(tmp_path)))
     window.start_analysis_all()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     sessions = [pair.session for pair in window.study.pairs]
     snapshots = [session.model_dump() for session in sessions]
     results = dict(window._results)
-    third = tmp_path / "moving-third.ome.tiff"
-    third.write_bytes(Path(sessions[0].moving.path).read_bytes())
-    paths = [str(third)]
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: (paths, ""))
-    monkeypatch.setattr(window, "_confirm_calibration", lambda _image: True)
-    monkeypatch.setattr(QDialog, "exec", lambda _dialog: QDialog.DialogCode.Rejected)
-    window.choose_image(1)
-    assert len(window.study.pairs) == 3 and not window.session.landmarks
+    assert len(results) == 2
+    [third] = _copies(sessions[0].moving.path, "moving-third")
+    _load_images(window, monkeypatch, third)
+    # The new image has no group, so it is paired with all three images.
+    assert len(window.study.pairs) == 5
     assert all(window.study.pairs[i].session is session for i, session in enumerate(sessions))
     assert [session.model_dump() for session in sessions] == snapshots
-    assert all(window._results[pair_id] is result for pair_id, result in results.items())
-    generation = window._generation
-    paths[:] = [sessions[0].moving.path, sessions[0].moving.path]
-    window.choose_image(1)
-    assert len(window.study.pairs) == 3 and window.session is sessions[0]
-    assert window._generation == generation and window.analysis is results[window._pair_id]
+    assert window._results == results and window.analysis is results[window._pair_id]
 
 
-def test_cancelled_moving_batch_leaves_existing_pairs_and_readers_unchanged(
+def test_cancelled_batch_leaves_existing_pairs_and_readers_unchanged(
     validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    study = make_validation_study(tmp_path)
     window = validation_window
-    before, generation = window.study.model_dump(), window._generation
-    readers = list(window._readers)
-    paths = [pair.session.moving.path for pair in study.pairs]
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: (paths, ""))
-    monkeypatch.setattr(window, "_confirm_calibration", lambda image: image.path == paths[0])
-    window.choose_image(1)
+    source = make_validation_session(tmp_path)
+    before, generation, readers = window.study.model_dump(), window._generation, list(window._readers)
+    monkeypatch.setattr(window, "_confirm_calibration", lambda image: Path(image.path).name == "fixed.ome.tiff")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
     assert window.study.model_dump() == before and window._generation == generation and not window._dirty
     assert window._readers == readers
 
@@ -1046,7 +1138,8 @@ def test_validation_fonts_are_consistent_and_follow_theme_changes(
         window.summary_table,
         window.summary_table.horizontalHeader(),
         window.landmark_table,
-        window.candidate_list,
+        window.pair_table,
+        window.image_table,
     ]
     size = max(11, THEMES.get_font_size())
     assert all(widget.font().pointSize() == size for widget in widgets)
@@ -1127,16 +1220,6 @@ def _textured_pair(tmp_path: Path, dx: float = 3.0, dy: float = -2.0) -> tuple[P
     return paths[0], paths[1]
 
 
-def _load_direct_images(window: ImageValidationWindow, monkeypatch: pytest.MonkeyPatch, fixed: Path, moving: Path):
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileName", lambda *_args: (str(fixed), ""))
-    monkeypatch.setattr(
-        "image2image.qt.dialog_validate.QFileDialog.getOpenFileNames", lambda *_args: ([str(moving)], "")
-    )
-    monkeypatch.setattr(QDialog, "exec", lambda _dialog: QDialog.DialogCode.Accepted)
-    window.choose_image(0)
-    window.choose_image(1)
-
-
 def _click(window: ImageValidationWindow, index: int, xy: tuple[float, float]) -> None:
     window._pair_click(index, None, SimpleNamespace(type="mouse_press", button=1, position=(0, xy[1], xy[0])))
 
@@ -1210,12 +1293,12 @@ def test_landmark_undo_redo_and_csv_renames(
     assert not window._adding_pair
 
 
-def test_assisted_landmark_and_fixed_replacement(
+def test_assisted_landmark_and_fixed_image_choice(
     validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = validation_window
     fixed, moving = _textured_pair(tmp_path)
-    _load_direct_images(window, monkeypatch, fixed, moving)
+    _load_images(window, monkeypatch, fixed, moving)
     window.assist.setChecked(True)
     window.begin_pair()
     _click(window, 1, (80, 70))
@@ -1236,16 +1319,13 @@ def test_assisted_landmark_and_fixed_replacement(
     _click(window, 1, (121, 91))
     assert window.session.landmarks[1].source == "manual"
     window.cancel_pair()
-    # Replacing the fixed image asks before removing landmarks placed on the previous image.
-    other = tmp_path / "other.ome.tiff"
-    other.write_bytes(moving.read_bytes())
-    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getOpenFileName", lambda *_args: (str(other), ""))
-    monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", lambda *_args: False)
-    window.choose_image(0)
-    assert Path(window.session.fixed.path) == fixed.resolve() and len(window.session.landmarks) == 2
-    monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", lambda *_args: True)
-    window.choose_image(0)
+    # Another fixed image opens another pair; landmarks stay with the images they were placed on.
+    [other] = _copies(moving, "other")
+    _load_images(window, monkeypatch, other)
+    window.image_combos[0].setCurrentIndex(2)
     assert Path(window.session.fixed.path) == other.resolve() and window.session.landmarks == []
+    window.image_combos[0].setCurrentIndex(0)
+    assert Path(window.session.fixed.path) == fixed.resolve() and len(window.session.landmarks) == 2
 
 
 def test_detected_landmarks_fill_table_and_automatic_modes(
@@ -1253,7 +1333,7 @@ def test_detected_landmarks_fill_table_and_automatic_modes(
 ) -> None:
     window = validation_window
     fixed, moving = _textured_pair(tmp_path)
-    _load_direct_images(window, monkeypatch, fixed, moving)
+    _load_images(window, monkeypatch, fixed, moving)
     window.begin_pair()
     _click(window, 0, (100, 80))
     _click(window, 1, (103, 78))
@@ -1353,7 +1433,7 @@ def test_decoy_trials_store_known_offsets_and_survive_save(
     window.clear_localization()
     assert window.session.decoys == []
     reopened = json.loads(path.read_text())
-    assert reopened["schema_version"] == "2.2" and len(reopened["pairs"][0]["session"]["decoys"]) == 1
+    assert reopened["schema_version"] == "2.3" and len(reopened["pairs"][0]["session"]["decoys"]) == 1
 
 
 def test_localization_direction_and_grid_controls(

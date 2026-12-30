@@ -9,7 +9,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from typing import Any
-from uuid import uuid4
 
 import numpy as np
 import qtextra.helpers as hp
@@ -23,16 +22,14 @@ from qtpy.QtGui import QCloseEvent, QDropEvent, QImage, QKeySequence, QPixmap, Q
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QDialog,
     QFileDialog,
-    QFormLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QMenuBar,
     QMessageBox,
-    QPushButton,
     QSizePolicy,
     QSplitter,
     QStackedWidget,
@@ -54,6 +51,7 @@ from image2image.models.validation import (
     MaskCorrespondence,
     PairAnalysis,
     StudyAnalysis,
+    StudyImage,
     ValidationAnalysis,
     ValidationCandidate,
     ValidationImage,
@@ -61,6 +59,8 @@ from image2image.models.validation import (
     ValidationPair,
     ValidationSession,
     ValidationStudy,
+    image_key,
+    image_name,
 )
 from image2image.qt._dialog_base import Window
 from image2image.qt._validate_trials import LocalizationTrials
@@ -79,6 +79,7 @@ from image2image.utils.validation import (
     landmark_errors,
     landmark_exclusions,
     landmark_warnings,
+    landmarks_csv_reversed,
     load_validation_study,
     load_validation_transform,
     merge_landmarks,
@@ -90,6 +91,23 @@ from image2image.utils.validation import (
     validation_image_pyramid,
 )
 from image2image.utils.validation_auto import TemplateMatch, match_through_transform
+from image2image.utils.validation_pairs import (
+    STUDY_SETTINGS,
+    PairStatus,
+    complete_study_pairs,
+    find_pair,
+    has_evidence,
+    is_analyzable,
+    is_registered,
+    pair_keys,
+    pair_status,
+    registered_moving_keys,
+    reusable_points,
+    set_image_geometry,
+    study_image_labels,
+    swap_session,
+    used_pairs,
+)
 from image2image.utils.validation_report import (
     DIRECTION_SOURCES,
     comparison_rows,
@@ -104,6 +122,15 @@ from image2image.utils.validation_report import (
 
 IDENTITY = ValidationCandidate(id="aligned-images", name="Already aligned images", kind="aligned", path="")
 LANDMARK_COLUMNS = ["Use", "ID", "X (fixed)", "Y (fixed)", "X (moving)", "Y (moving)", "Note", "Source", "Error (um)"]
+PAIR_STATUS = {
+    "registered": ("Registered", "Compared through an imported registration."),
+    "aligned": ("Already aligned", "Compared directly in calibrated physical space, assuming the images are aligned."),
+    "unregistered": (
+        "No registration",
+        "One of these images needs a registration to be aligned, but none is stored for this pair and direction.",
+    ),
+    "incomplete": ("Image missing", "Load both images to compare this pair."),
+}
 RESULT_MODES = {
     "overlap": "Image overlap",
     "validation_errors": "Validation errors",
@@ -185,6 +212,8 @@ class ImageValidationWindow(Window):
         self._closing = False
         self._pending_pair: tuple[float, float] | None = None
         self._adding_pair = False
+        self._reuse: list[tuple[ValidationLandmark, tuple[float, float]]] = []
+        self._reuse_index = 0
         self._workers: list[Any] = []
         self._cancel = Event()
         self._result_directory: TemporaryDirectory | None = None
@@ -243,7 +272,6 @@ class ImageValidationWindow(Window):
     def dropEvent(self, event: QDropEvent) -> None:
         """Import local images, registrations, projects, or a saved validation study."""
         from image2image_io.readers import GEOJSON_EXTENSIONS, POINTS_EXTENSIONS, sanitize_read_path
-        from qtextra.widgets.qt_select_one import QtScrollablePickOption
 
         hp.update_property(self.centralWidget(), "drag", False)
         event.ignore()
@@ -279,23 +307,7 @@ class ImageValidationWindow(Window):
         ):
             self._set_status("Drop supported images, a fiducial registration, Elastix projects, or a validation study.")
             return
-        dlg = QtScrollablePickOption(
-            self,
-            "Please select which view would you like to add the image(s) to?",
-            {"Fixed image": "fixed", "Moving image": "moving"},
-            orientation="vertical",
-        )
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        if dlg.option == "fixed":
-            if len(paths) != 1:
-                self._set_status("Drop only one fixed image at a time.")
-                return
-            self._try(partial(self._set_fixed_image, paths[0]))
-        elif dlg.option == "moving":
-            self._try(partial(self._add_moving_images, paths))
-        else:
-            return
+        self._try(partial(self._add_images, paths))
         event.acceptProposedAction()
 
     def _try(self, function: Any) -> Any:
@@ -318,6 +330,16 @@ class ImageValidationWindow(Window):
         if not editable:
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         return table
+
+    @staticmethod
+    def _fit_names(table: QTableWidget, *columns: int) -> None:
+        """Share the free width between filename columns, so that the other columns stay visible."""
+        table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        table.setWordWrap(False)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setStretchLastSection(False)
+        for column in columns:
+            table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
 
     @staticmethod
     def _set_message(label: QLabel, text: str, title: str = "") -> None:
@@ -501,6 +523,8 @@ class ImageValidationWindow(Window):
         self._accept_shortcuts = [
             QShortcut(QKeySequence(key), self, activated=self.accept_suggestion) for key in ("Return", "Enter")
         ]
+        self._skip_shortcut = QShortcut(QKeySequence("S"), self, activated=self.skip_reused_point)
+        self._skip_shortcut.setEnabled(False)
         self._cancel_shortcut.setEnabled(False)
         for shortcut in self._accept_shortcuts:
             shortcut.setEnabled(False)
@@ -511,98 +535,132 @@ class ImageValidationWindow(Window):
 
     def _make_inputs(self) -> QWidget:
         widget, scroll = hp.make_scroll_area(self, horizontal=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        form = hp.make_form_layout(parent=widget)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        self.image_labels = []
-        self.channels = []
-        self.image_sections: list[QWidget] = []
-        self.geometry_buttons: list[QPushButton] = []
-        self.remove_image_buttons: list[QPushButton] = []
+        layout = hp.make_v_layout(parent=widget, spacing=4, margin=4)
+        layout.addWidget(hp.make_h_line_with_text("Images", widget))
+        self.edit_image_btn = hp.make_qta_btn(
+            widget,
+            "edit",
+            tooltip="Update spacing and origin (um) of the selected image, in every pair using it.",
+            size_preset="small",
+            func=self.edit_image_geometry,
+        )
+        self.group_btn = hp.make_btn(
+            widget,
+            "Set group...",
+            tooltip="Group the selected images, for example by slide. Images in the same group are not paired; "
+            "images without a group are paired with every image.",
+            func=self.choose_group,
+        )
+        self.remove_image_btn = hp.make_qta_btn(
+            widget,
+            "delete",
+            tooltip="Remove the selected images from the study. Source files are preserved.",
+            size_preset="small",
+            func=self.remove_images,
+        )
+        self.load_btn = hp.make_btn(
+            widget,
+            "Load images...",
+            tooltip="Load one or more images. Every pair of loaded images is listed below.",
+            func=self.choose_images,
+        )
+        layout.addLayout(
+            hp.make_h_layout(
+                self.load_btn, self.group_btn, self.edit_image_btn, self.remove_image_btn, stretch_id=0, spacing=1
+            )
+        )
+        self.image_table = self._table(widget, ["Image", "Group", "Spacing XY (um)", "Size XY (px)"], False)
+        self.image_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.image_table.setMinimumHeight(130)
+        self._fit_names(self.image_table, 0)
+        self.image_table.itemSelectionChanged.connect(self._update_actions)
+        layout.addWidget(self.image_table, 1)
+        self.image_combos: list[QComboBox] = []
+        self.image_labels: list[QLabel] = []
+        self.channels: list[QComboBox] = []
         for index, name in enumerate(("Fixed", "Moving")):
             group = hp.make_group_box(widget, name, is_flat=False)
-            self.image_sections.append(group)
-            box = hp.make_v_layout(parent=group)
-            geometry_btn = hp.make_qta_btn(
+            combo = hp.make_combobox(
                 group,
-                "edit",
-                tooltip=f"Update {name.lower()} image spacing and origin (um).",
-                size_preset="small",
-                func=partial(self.edit_image_geometry, index),
+                tooltip=f"Choose the {name.lower()} image. The other image of the pair is unavailable here.",
+                func_index=partial(self._image_chosen, index),
             )
-            remove_btn = hp.make_qta_btn(
-                group,
-                "delete",
-                tooltip=f"Remove the {name.lower()} image from the app. Source files are preserved.",
-                size_preset="small",
-                func=self.remove_fixed_image if index == 0 else self.remove_moving_image,
-            )
-            self.geometry_buttons.append(geometry_btn)
-            self.remove_image_buttons.append(remove_btn)
-            widgets = [
-                hp.make_btn(group, f"Load {name.lower()} image...", func=partial(self.choose_image, index)),
-                geometry_btn,
-                remove_btn,
-            ]
-            if index == 1:
-                widgets[0].setToolTip(
-                    "Load one or more moving images. New images create separate pairs; loaded images are selected."
-                )
-            box.addLayout(
-                hp.make_h_layout(
-                    *widgets,
-                    stretch_id=0,
-                    spacing=1,
-                )
-            )
-            if index == 1:
-                self.pair_selector = hp.make_combobox(group, func_index=self._select_pair)
-                self.remove_moving_btn = remove_btn
-                box.addWidget(self.pair_selector)
+            combo.setPlaceholderText("No image")
             label = hp.make_label(group, "No image", wrap=True, selectable=True, text_format=Qt.TextFormat.PlainText)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
             channel = hp.make_combobox(group, func_index=partial(self._channel_changed, index))
+            self.image_combos.append(combo)
             self.image_labels.append(label)
             self.channels.append(channel)
-            box.addWidget(label)
-            box.addWidget(channel)
-            form.addRow(group)
-        form.addRow(
+            hp.make_v_layout(combo, label, channel, parent=group)
+            layout.addWidget(group)
+        self.swap_btn = hp.make_btn(widget, "Swap fixed and moving", func=self.swap_pair)
+        layout.addWidget(self.swap_btn)
+        layout.addWidget(hp.make_h_line_with_text("Image pairs", widget))
+        layout.addLayout(
             hp.make_h_layout(
                 hp.make_btn(
                     widget,
                     "Add fiducial registration (.i2r)...",
                     func=self.choose_register,
-                    tooltip="Add a landmark registration saved by the Fiducials App.",
+                    tooltip="Add a landmark registration saved by the Fiducials App, with its images.",
                 ),
                 hp.make_btn(
                     widget,
                     "Add image2image-reg project...",
                     func=self.choose_elastix,
-                    tooltip="Add every registration path of a completed image2image-reg (Elastix) project.",
+                    tooltip="Add every registration path of a completed image2image-reg (Elastix) project, "
+                    "with its images.",
                 ),
             )
         )
-        self.candidate_list = QListWidget(widget)
-        self.candidate_list.currentItemChanged.connect(self._candidate_selected)
-        form.addRow(self.candidate_list)
-        form.addRow(hp.make_btn(widget, "Remove selected registration", func=self.remove_candidate))
-        form.addRow(
-            hp.make_label(
-                widget,
-                "Without a registration project, images are compared directly in calibrated physical space. "
-                "Validation landmarks measure residuals; they are never used to fit a new registration.",
-                wrap=True,
-                alignment=Qt.AlignmentFlag.AlignHCenter,
+        self.pair_table = self._table(widget, ["Moving", "Fixed", "Status", "Landmarks", "Analyzed"], False)
+        self.pair_table.setMinimumHeight(180)
+        self._fit_names(self.pair_table, 0, 1)
+        self.pair_table.itemSelectionChanged.connect(self._pair_row_selected)
+        layout.addWidget(self.pair_table, 2)
+        self.registration_combo = hp.make_combobox(
+            widget, tooltip="Registration of the selected pair.", func_index=self._registration_selected
+        )
+        self.remove_registration_btn = hp.make_qta_btn(
+            widget,
+            "delete",
+            tooltip="Remove this registration from the study. Its files are preserved.",
+            size_preset="small",
+            func=self.remove_candidate,
+        )
+        self.align_btn = hp.make_btn(
+            widget,
+            "Compare as aligned",
+            tooltip="Compare this pair directly in calibrated physical space, although no registration is stored for "
+            "it. Use this only if the images are already aligned.",
+            func=self.compare_as_aligned,
+        )
+        layout.addLayout(
+            hp.make_h_layout(
+                hp.make_label(widget, "Registration"),
+                self.registration_combo,
+                self.remove_registration_btn,
+                self.align_btn,
+                stretch_id=1,
+                spacing=1,
             )
         )
         self.evidence_label = self._message_label(widget, "")
-        form.addRow(self.evidence_label)
+        layout.addWidget(self.evidence_label)
         return scroll
 
     def _make_landmarks(self) -> QWidget:
         widget = QWidget(self)
         layout = hp.make_v_layout(parent=widget, spacing=2, margin=1)
         self.units = hp.make_combobox(widget, ["px", "um"], func=self._units_changed)
+        self.reuse_btn = hp.make_btn(
+            widget,
+            "Reuse points...",
+            func=self.reuse_points,
+            tooltip="Reuse points already placed on an image shared with another pair. "
+            "Click only their counterparts in the other image.",
+        )
         layout.addWidget(hp.make_h_line_with_text("Import landmarks"))
         layout.addLayout(
             hp.make_h_layout(
@@ -610,6 +668,7 @@ class ImageValidationWindow(Window):
                 hp.make_btn(widget, "Export CSV...", func=self.choose_landmark_export),
                 hp.make_label(widget, "CSV units"),
                 self.units,
+                self.reuse_btn,
                 spacing=1,
                 margin=1,
             )
@@ -882,7 +941,8 @@ class ImageValidationWindow(Window):
             widget,
             "Analyze all",
             func=self.start_analysis_all,
-            tooltip="Analyze image pairs without current results. Hold Shift to analyze every pair again.",
+            tooltip="Analyze pairs with a registration, landmarks or masks that have no current results. "
+            "Hold Shift to analyze them all again.",
         )
         self.cancel_btn = hp.make_btn(widget, "Cancel", func=self.cancel_analysis, disabled=True)
         layout.addLayout(hp.make_h_layout(self.run_btn, self.run_all_btn, self.cancel_btn, spacing=1, margin=1))
@@ -1091,229 +1151,310 @@ class ImageValidationWindow(Window):
         self._drop_result(self._pair_id)
         self._clear_result_widgets("Inputs changed. Use Analyze pair or Analyze all to update results.")
 
-    def _select_pair(self, index: int, *, offer_copy: bool = True) -> None:
+    def _pair_status(self, pair: ValidationPair | None = None) -> PairStatus:
+        """Return how a pair, by default the selected one, is compared."""
+        return pair_status(pair or self.study.pairs[self._pair_index], registered_moving_keys(self.study))
+
+    def _pair_label(self, pair: ValidationPair) -> str:
+        """Name a pair in mapping order, using labels that stay unique within the study."""
+        labels = study_image_labels(self.study)
+        fixed, moving = (labels.get(key, "No image") for key in pair_keys(pair))
+        return f"{moving} -> {fixed}"
+
+    def _select_pair(self, index: int) -> None:
         if self._updating or index < 0 or index == self._pair_index:
             return
-        previous = self.study.pairs[self._pair_index] if 0 <= self._pair_index < len(self.study.pairs) else None
+        self._show_pair(index)
+
+    def _show_pair(self, index: int) -> None:
+        """Display a pair with its own annotations and results."""
         self._pair_index = index
         self.session = self.study.pairs[index].session
         self._adding_pair, self._pending_pair = False, None
         self.pan_btn.setChecked(True)
-        self._clear_result_widgets("Analyze this pair to see available measurements.")
-        if offer_copy:
-            self._offer_landmark_copy(previous)
         self._refresh_inputs()
         self._load_views()
         self._display_analysis()
-
-    def _offer_landmark_copy(self, previous: ValidationPair | None) -> None:
-        if self.session.landmarks or self.session.fixed is None or self.session.moving is None:
-            return
-        sources = [pair for pair in self.study.pairs if pair.id != self._pair_id and pair.session.landmarks]
-        if not sources:
-            return
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Copy validation landmarks?")
-        selector = hp.make_combobox(dlg, [pair.name for pair in sources])
-        for index, pair in enumerate(sources):
-            selector.setItemData(
-                index, pair.session.moving.path if pair.session.moving else "", Qt.ItemDataRole.ToolTipRole
+        if not self.session.landmarks and self.reuse_btn.isEnabled():
+            self._set_status(
+                "Use Reuse points... in Landmarks to continue from them.", "Points on a shared image exist"
             )
-            if previous is not None and pair.id == previous.id:
-                selector.setCurrentIndex(index)
-        hp.make_v_layout(
-            hp.make_label(
-                dlg,
-                "This image pair has no landmarks. Copy existing pairs from another moving image? "
-                "Coordinates stay in um and Use flags are preserved. Check that copied moving points identify "
-                "the same tissue locations in this image; known fitting points and out-of-image points remain excluded.",
-                wrap=True,
-            ),
-            selector,
-            hp.make_h_layout(
-                hp.make_btn(dlg, "Copy", func=dlg.accept),
-                hp.make_btn(dlg, "Don't copy", func=dlg.reject),
-            ),
-            parent=dlg,
-        )
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        source = sources[selector.currentIndex()]
-        self._set_landmarks(
-            [point.model_copy(deep=True, update={"id": uuid4().hex[:8]}) for point in source.session.landmarks],
-            "Copy landmarks",
-        )
-        self._set_status(f"Copied {len(self.session.landmarks)} landmark pair(s) from {source.name}.")
 
-    def _candidate_selected(self, item: QListWidgetItem | None, _previous: QListWidgetItem | None = None) -> None:
-        if self._updating or item is None:
+    def _restore_pair(self, pair_id: str, previous: tuple) -> None:
+        """Keep a pair selected after the list changed, reloading the views only if its images changed."""
+        index = next((i for i, pair in enumerate(self.study.pairs) if pair.id == pair_id), None)
+        if index is None or pair_keys(self.study.pairs[index]) != previous:
+            self._show_pair(index or 0)
             return
-        pair_id, candidate_id = item.data(Qt.ItemDataRole.UserRole)
-        self._selected_candidates[pair_id] = candidate_id
-        index = next(index for index, pair in enumerate(self.study.pairs) if pair.id == pair_id)
-        if index != self._pair_index:
-            self._select_pair(index)
+        self._pair_index = index
+        self.session = self.study.pairs[index].session
+        self._refresh_inputs()
+
+    def _sync_pairs(self, *, keep_current: bool = True) -> None:
+        """List pairs for the current images and groups, without dropping annotated or analyzed pairs."""
+        pair = self.study.pairs[self._pair_index]
+        keep = {*self._results, *self._failures}
+        if keep_current:
+            keep.add(pair.id)
+        previous = pair_keys(pair)
+        complete_study_pairs(self.study, keep)
+        self._dirty = True
+        self._restore_pair(pair.id, previous)
+
+    def _pair_row_selected(self) -> None:
+        if self._updating:
             return
+        rows = self.pair_table.selectionModel().selectedRows()
+        if rows:
+            pair_id = self.pair_table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+            self._select_pair(next(i for i, pair in enumerate(self.study.pairs) if pair.id == pair_id))
+
+    def _image_chosen(self, index: int, row: int) -> None:
+        """Open the pair formed by an image chosen in the Fixed or Moving card."""
+        if self._updating or row < 0:
+            return
+        images = [self.session.fixed, self.session.moving]
+        if self._workers:
+            self._set_status("Wait for the analysis to finish, or cancel it, before choosing images.")
+            self._refresh_inputs()
+            return
+        images[index] = self.study.images[row].image
+        if None in images:
+            self.session.fixed, self.session.moving = images
+            self._show_pair(self._pair_index)
+            return
+        self._open_pair(*images)
+
+    def _open_pair(self, fixed: ValidationImage, moving: ValidationImage) -> None:
+        """Select a pair by its images, turning or creating it when needed."""
+        keys = image_key(fixed), image_key(moving)
+        pair, note = find_pair(self.study, *keys), ""
+        if pair is None:
+            pair = find_pair(self.study, *keys[::-1])
+            if pair is None:
+                settings = {name: getattr(self.session, name) for name in STUDY_SETTINGS}
+                pair = ValidationPair(session=ValidationSession(fixed=fixed, moving=moving, **settings))
+                self.study.pairs = [*self.study.pairs, pair]
+                complete_study_pairs(self.study, {*self._results, *self._failures, pair.id})
+            elif is_registered(pair.session):
+                note = (
+                    f"The registration maps {image_name(pair.session.moving)} to {image_name(pair.session.fixed)}, "
+                    "so this pair is shown in that direction."
+                )
+            else:
+                self._turn_pair(pair)
+        self._show_pair(next(i for i, item in enumerate(self.study.pairs) if item.id == pair.id))
+        if note:
+            self._set_status(note)
+
+    def _turn_pair(self, pair: ValidationPair) -> None:
+        """Swap the roles of a pair with its annotations; results and undo steps of the old direction are dropped."""
+        swap_session(pair.session)
+        self.undo_stack.clear()
+        self._drop_result(pair.id)
+        self._camera_states.pop(pair.id, None)
+        self._dirty = True
+
+    def swap_pair(self) -> None:
+        """Exchange the fixed and moving image of the selected pair, with its landmarks and masks."""
+        if self._workers or not self.swap_btn.isEnabled():
+            return
+        self._turn_pair(self.study.pairs[self._pair_index])
+        self._show_pair(self._pair_index)
+        self._reset_native_views()
+        self._set_status("Landmarks and masks were swapped with the images. Analyze to update results.")
+
+    def compare_as_aligned(self) -> None:
+        """Compare the selected pair directly, although one of its images has a registration elsewhere."""
+        if self._workers or self._pair_status() != "unregistered":
+            return
+        self.invalidate()
+        self.session.candidates = [IDENTITY.model_copy()]
+        self._refresh_inputs()
+        self._ensure_transform()
+        self._refresh_landmarks(sync_layers=False)
+
+    def reuse_points(self) -> None:
+        """Place counterparts for points that another pair already has on a shared image."""
+        sources = reusable_points(self.study, self.study.pairs[self._pair_index])
+        if not sources:
+            self._set_status("No other pair has points on these images.")
+            return
+        labels = [
+            f"{len(source.points)} point(s) on the {source.role} image, from {self._pair_label(source.pair)}"
+            for source in sources
+        ]
+        chosen = 0
+        if len(sources) > 1:
+            name, ok = QInputDialog.getItem(self, "Reuse points", "Points to reuse", labels, editable=False)
+            if not ok:
+                return
+            chosen = labels.index(name)
+        self.begin_pair()
+        if not self._adding_pair:
+            return
+        self._reuse = list(sources[chosen].points)
+        self._reuse_index = 0 if sources[chosen].role == "fixed" else 1
+        self._show_reused_point()
+
+    def _show_reused_point(self) -> None:
+        """Mark the next reused point and wait for its counterpart in the other image."""
+        point, xy = self._reuse[0]
+        self._clear_pending()
+        self._show_pending(self._reuse_index, xy)
+        self.views[self._reuse_index].viewer.scene.camera.center = (0, xy[1], xy[0])
+        self._skip_shortcut.setEnabled(True)
+        if self._reuse_index == 0:
+            self._pending_pair = xy
+            if self.assist.isChecked():
+                self._suggest(xy)
+                return
+        other = "moving" if self._reuse_index == 0 else "fixed"
+        self._set_status(
+            f"Click landmark {point.id} in the {other} image. Press S to skip it or Esc to stop. "
+            f"{len(self._reuse)} point(s) left."
+        )
+
+    def skip_reused_point(self) -> None:
+        """Continue with the next reused point, for example when the tissue is missing from the other image."""
+        if self._reuse:
+            self._reuse.pop(0)
+            self._continue_reuse()
+
+    def _continue_reuse(self) -> None:
+        if self._reuse:
+            self._show_reused_point()
+        else:
+            self.cancel_pair()
+            self._set_status("No points are left to reuse.")
+
+    def _registration_selected(self, index: int) -> None:
+        if self._updating or index < 0:
+            return
+        candidate_id = self.registration_combo.itemData(index)
+        self._selected_candidates[self._pair_id] = candidate_id
         self._ensure_transform()
         self._refresh_landmarks(sync_layers=False)
         if self.analysis is not None:
             selected = next((i for i, result in enumerate(self.analysis.candidates) if result.id == candidate_id), -1)
             self.result_candidate.setCurrentIndex(selected)
 
-    def add_moving_image(self) -> None:
-        """Load moving images using the same action as the Moving section's Load button."""
-        self.choose_moving_images()
-
-    def choose_moving_images(self) -> None:
-        """Load one or more moving images, retaining existing pairs and their annotations."""
+    def choose_images(self) -> None:
+        """Load one or more images into the study."""
         if self._workers:
             return
-        paths, _ = QFileDialog.getOpenFileNames(self, "Load moving images")
-        self._add_moving_images(paths)
+        paths, _ = QFileDialog.getOpenFileNames(self, "Load images")
+        self._try(partial(self._add_images, paths))
 
-    def _add_moving_images(self, paths: list[str] | list[Path]) -> None:
-        """Add moving images from a file selection or drop, preserving existing pairs."""
+    def _add_images(self, paths: list[str] | list[Path]) -> None:
+        """Add images from a file selection or drop, and list their pairs."""
         if not paths:
             return
-        pairs = list(self.study.pairs)
-        selected: list[str] = []
-        added: list[str] = []
+        known = {image_key(entry.image): entry.image for entry in self.study.images}
+        added: list[StudyImage] = []
         issues: list[str] = []
-        previous = self.study.pairs[self._pair_index]
+        reused = 0
         for path in paths:
             try:
                 image = inspect_validation_image(path)
             except (OSError, ValueError, RuntimeError, KeyError, ImportError) as exc:
                 issues.append(f"{Path(path).name}: {exc}")
                 continue
-            existing = next(
-                (
-                    pair
-                    for pair in pairs
-                    if pair.session.moving is not None
-                    and Path(pair.session.moving.path).resolve() == Path(image.path).resolve()
-                    and pair.session.moving.reader_kws == image.reader_kws
-                ),
-                None,
-            )
-            if existing is not None:
-                if existing.session.moving.fingerprint and existing.session.moving.fingerprint != image.fingerprint:
-                    issues.append(f"{image.path} changed. Remove its image pair before loading it again.")
-                    continue
-                selected.append(existing.id)
+            key = image_key(image)
+            if key in known:
+                if known[key].fingerprint and known[key].fingerprint != image.fingerprint:
+                    issues.append(f"{image.path} changed. Remove it from the study before loading it again.")
+                else:
+                    reused += 1
                 continue
             if not self._confirm_calibration(image):
                 return  # Cancel aborts the whole batch; unreadable or changed images are skipped instead.
-            empty_index = next(
-                (i for i, pair in enumerate(pairs) if pair.session.moving is None and not pair.session.candidates), None
-            )
-            fixed = self.session.fixed.model_copy(deep=True) if self.session.fixed else None
-            if empty_index is None:
-                pair = ValidationPair(session=ValidationSession(fixed=fixed, moving=image))
-                pairs.append(pair)
-            else:
-                pair = pairs[empty_index].model_copy(deep=True)
-                pair.session.moving = image
-                pairs[empty_index] = pair
-            selected.append(pair.id)
-            added.append(pair.id)
-        if not selected:
-            if issues:
-                self._set_status("\n".join(issues), "No moving images loaded")
-            return
+            known[key] = image
+            added.append(StudyImage(image=image))
         if added:
-            self.study = ValidationStudy(pairs=pairs)
-            self._generation += 1
-            self._cancel.set()
-            self._dirty = True
-            for pair_id in added:
-                self._drop_result(pair_id)
-        index = next(i for i, pair in enumerate(self.study.pairs) if pair.id == selected[0])
-        if index != self._pair_index:
-            self._select_pair(index)
-        else:
-            self.session = self.study.pairs[index].session
-            self._offer_landmark_copy(previous)
-            self._refresh_inputs()
-            self._load_views()
-            self._display_analysis()
-        reused = len(selected) - len(added)
+            self.study.images = [*self.study.images, *added]
+            self._sync_pairs()
         self._set_status(
-            "\n".join(issues) if issues else "Existing image pairs and annotations are retained.",
-            f"Loaded {len(added)} new moving image(s)"
-            + (f"; selected {reused} already loaded" if reused else "")
+            "\n".join(issues) if issues else f"{self.pair_table.rowCount()} image pair(s) listed.",
+            f"Loaded {len(added)} new image(s)"
+            + (f"; {reused} already loaded" if reused else "")
             + (f"; skipped {len(issues)}" if issues else ""),
         )
 
-    def remove_moving_image(self) -> None:
-        """Remove the selected pair's annotations and results without changing its source files."""
-        if self._workers or self.session.moving is None:
-            return
-        if not hp.confirm(self, "Remove this image pair and its validation annotations from the study?"):
-            return
-        self.undo_stack.clear()
-        self.invalidate()
-        index = self._pair_index
-        if len(self.study.pairs) > 1:
-            self.study.pairs = [pair for i, pair in enumerate(self.study.pairs) if i != index]
-            self._pair_index = -1
-            self._select_pair(min(index, len(self.study.pairs) - 1), offer_copy=False)
-        else:
-            self.session.moving = self.session.moving_mask = None
-            self.session.candidates, self.session.landmarks, self.session.mask_pairs = [], [], []
-            self._adding_pair, self._pending_pair = False, None
-            self.pan_btn.setChecked(True)
-            self._refresh_inputs()
-            self._load_views()
+    def _selected_images(self) -> list[StudyImage]:
+        rows = sorted(index.row() for index in self.image_table.selectionModel().selectedRows())
+        return [self.study.images[row] for row in rows]
 
-    def remove_fixed_image(self) -> None:
-        """Remove the shared fixed image and dependent evidence, keeping moving image files loaded."""
-        if self._workers or self.session.fixed is None:
+    def choose_group(self) -> None:
+        """Ask for the group of the selected images."""
+        if self._workers or not self._selected_images():
             return
-        if not hp.confirm(
-            self, "Remove the shared fixed image and its registrations and landmarks from all image pairs?"
-        ):
-            return
-        self.undo_stack.clear()
-        self.invalidate()
-        self._clear_study_results()
-        for pair in self.study.pairs:
-            pair.session.fixed = pair.session.fixed_mask = None
-            pair.session.candidates, pair.session.landmarks, pair.session.mask_pairs = [], [], []
-        self._adding_pair, self._pending_pair = False, None
-        self.pan_btn.setChecked(True)
-        self._refresh_inputs()
-        self._load_views()
+        groups = sorted({entry.group for entry in self.study.images} - {""})
+        name, ok = QInputDialog.getItem(
+            self, "Image group", "Group name, for example Slide 1. Leave empty for no group.", ["", *groups]
+        )
+        if ok:
+            self.set_image_group(name)
 
-    def edit_image_geometry(self, index: int) -> None:
-        """Edit physical calibration and keep annotations anchored to their native image pixels."""
-        image = self.session.fixed if index == 0 else self.session.moving
-        if image is None or self._workers:
+    def set_image_group(self, name: str) -> None:
+        """Assign the selected images to a group and list only pairs across groups."""
+        for entry in self._selected_images():
+            entry.group = name.strip()
+        self._sync_pairs(keep_current=False)
+        self._set_status(
+            "Pairs with annotations or results stay listed.", f"{self.pair_table.rowCount()} image pair(s) listed"
+        )
+
+    def remove_images(self) -> None:
+        """Remove the selected images and their pairs without changing source files."""
+        entries = self._selected_images()
+        if self._workers or not entries:
             return
-        updated = image.model_copy(deep=True)
-        if not self._confirm_calibration(updated, force=True):
-            return
-        if updated.geometry == image.geometry:
-            return
-        old = image.geometry.model_copy()
-        pairs = self.study.pairs if index == 0 else [self.study.pairs[self._pair_index]]
+        keys = {image_key(entry.image) for entry in entries}
+        removed = [pair for pair in self.study.pairs if keys & set(pair_keys(pair))]
+        lost = [pair for pair in removed if has_evidence(pair.session) or pair.id in self._results]
+        if lost:
+            rows = [f"{escape(self._pair_label(pair))} ({len(pair.session.landmarks)} landmarks)" for pair in lost[:10]]
+            if len(lost) > len(rows):
+                rows.append(f"and {len(lost) - len(rows)} more")
+            if not hp.confirm(
+                self, f"This also removes {len(lost)} pair(s) with annotations or results:<br>" + "<br>".join(rows)
+            ):
+                return
         self.undo_stack.clear()
-        self.invalidate()
-        for pair in pairs:
+        for pair in removed:
             self._drop_result(pair.id)
-            selected = pair.session.fixed if index == 0 else pair.session.moving
-            if selected is None:
-                continue
-            for point in pair.session.landmarks:
-                coordinates = point.fixed if index == 0 else point.moving
-                physical = updated.geometry.to_physical(old.to_pixels(np.asarray(coordinates)))
-                setattr(point, "fixed" if index == 0 else "moving", tuple(physical))
-            mask = pair.session.fixed_mask if index == 0 else pair.session.moving_mask
-            if mask is not None and mask.geometry == old:
-                mask.geometry = updated.geometry.model_copy()
-                mask.calibration_source, mask.calibration_confirmed = "user", True
-            selected.geometry = updated.geometry.model_copy()
-            selected.calibration_source, selected.calibration_confirmed = "user", True
+        current = self.study.pairs[self._pair_index]
+        previous = pair_keys(current)
+        settings = {name: getattr(self.session, name) for name in STUDY_SETTINGS}
+        self.study.pairs = [pair for pair in self.study.pairs if not keys & set(pair_keys(pair))] or [
+            ValidationPair(session=ValidationSession(**settings))
+        ]
+        self.study.images = [entry for entry in self.study.images if image_key(entry.image) not in keys]
+        complete_study_pairs(self.study, {*self._results, *self._failures, current.id})
+        self._dirty = True
+        self.image_table.clearSelection()
+        self._restore_pair(current.id, previous)
+        self._set_status(f"Removed {len(keys)} image(s) and {len(removed)} pair(s).")
+
+    def edit_image_geometry(self) -> None:
+        """Edit physical calibration and keep annotations anchored to their native image pixels."""
+        entries = self._selected_images()
+        if len(entries) != 1 or self._workers:
+            return
+        image = entries[0].image
+        updated = image.model_copy(deep=True)
+        if not self._confirm_calibration(updated, force=True) or updated.geometry == image.geometry:
+            return
+        self.undo_stack.clear()
+        affected = set_image_geometry(self.study, image, updated.geometry)
+        for pair_id in affected:
+            self._drop_result(pair_id)
+        self._dirty = True
+        if self._pair_id not in affected:
+            self._refresh_inputs()
+            return
+        self.invalidate()
         self._refresh_inputs()
         self._load_views()
         self._reset_native_views()
@@ -1321,41 +1462,25 @@ class ImageValidationWindow(Window):
     def _refresh_inputs(self) -> None:
         self._updating = True
         try:
-            self.pair_selector.clear()
-            for pair in self.study.pairs:
-                self.pair_selector.addItem(pair.name)
-                if pair.session.moving:
-                    self.pair_selector.setItemData(
-                        self.pair_selector.count() - 1, pair.session.moving.path, Qt.ItemDataRole.ToolTipRole
-                    )
-            self.pair_selector.setCurrentIndex(self._pair_index)
+            labels = study_image_labels(self.study)
+            self._refresh_image_table(labels)
             for index, image in enumerate((self.session.fixed, self.session.moving)):
-                self.geometry_buttons[index].setEnabled(image is not None and not self._workers)
-                self.remove_image_buttons[index].setEnabled(image is not None and not self._workers)
-                self.image_labels[index].setText(
-                    "No image"
-                    if image is None
-                    else f"{Path(image.path).name}\n"
-                    f"Dimensions: {image.geometry.shape[1]} x {image.geometry.shape[0]}\n"
-                    f"Extent XY: {image.geometry.shape[1] * image.geometry.spacing[0]:.6g} x "
-                    f"{image.geometry.shape[0] * image.geometry.spacing[1]:.6g} um\n"
-                    f"Spacing XY: {image.geometry.spacing} um; origin XY: {image.geometry.origin} um\n"
-                    f"Calibration: {image.calibration_source}"
+                self._refresh_image_card(index, image, labels)
+            self._refresh_pair_table(labels)
+            self.registration_combo.clear()
+            for candidate in self.session.candidates:
+                self.registration_combo.addItem(candidate.name, candidate.id)
+                self.registration_combo.setItemData(
+                    self.registration_combo.count() - 1, candidate.path, Qt.ItemDataRole.ToolTipRole
                 )
-                self.image_labels[index].setToolTip(image.path if image else "Choose a calibrated image.")
-                self._refresh_channels(index, image)
-            self.candidate_list.clear()
-            for pair in self.study.pairs:
-                for candidate in pair.session.candidates:
-                    item = QListWidgetItem(f"{pair.name}: {candidate.name}", self.candidate_list)
-                    item.setData(Qt.ItemDataRole.UserRole, (pair.id, candidate.id))
-                    item.setToolTip(
-                        f"{candidate.path}\nMoving: {pair.session.moving.path if pair.session.moving else ''}"
-                    )
-                    if pair.id == self._pair_id and candidate.id == self._selected_candidates.get(
-                        pair.id, pair.session.candidates[0].id
-                    ):
-                        self.candidate_list.setCurrentItem(item)
+            status = self._pair_status()
+            if self.session.candidates:
+                self.registration_combo.setCurrentIndex(
+                    max(self.registration_combo.findData(self._selected_candidates.get(self._pair_id)), 0)
+                )
+            else:
+                self.registration_combo.addItem("Already aligned images" if status == "aligned" else "None")
+            self._update_actions()
             self.downsample.setValue(self.session.downsample)
             self.units.setCurrentText(self.session.landmark_units)
             self.auto_residual_map.setChecked(self.session.auto_residual_map)
@@ -1370,21 +1495,112 @@ class ImageValidationWindow(Window):
                     else f"{Path(mask.path).name}\nSpacing XY {mask.geometry.spacing}; origin XY {mask.geometry.origin} um"
                 )
                 self.mask_labels[index].setToolTip(mask.path if mask else "")
-            self._set_message(
-                self.evidence_label,
-                (
-                    f"{len(self.session.candidates)} registration(s); "
-                    if self.session.candidates
-                    else "Already aligned image comparison; "
-                )
-                + f"{sum(point.enabled for point in self.session.landmarks)} enabled validation landmarks; "
-                f"{len(self.session.mask_pairs)} region correspondence(s). "
-                "Analyze to calculate available fitting, validation, overlap, and deformation measurements.",
+            evidence = (
+                f"{sum(point.enabled for point in self.session.landmarks)} enabled validation landmarks; "
+                f"{len(self.session.mask_pairs)} region correspondence(s)."
             )
+            title, description = PAIR_STATUS[status]
+            if status == "unregistered":
+                evidence = "Add its registration, or use Compare as aligned if the images already match."
+            self._set_message(self.evidence_label, f"{description} {evidence}", title)
         finally:
             self._updating = False
         self._refresh_landmarks()
         self._refresh_masks()
+
+    def _refresh_image_table(self, labels: dict[tuple[str, str], str]) -> None:
+        self.image_table.setRowCount(len(self.study.images))
+        for row, entry in enumerate(self.study.images):
+            geometry = entry.image.geometry
+            values = (
+                labels[image_key(entry.image)],
+                entry.group,
+                f"{geometry.spacing[0]:.6g} x {geometry.spacing[1]:.6g}",
+                f"{geometry.shape[1]} x {geometry.shape[0]}",
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(entry.image.path)
+                self.image_table.setItem(row, column, item)
+
+    def _refresh_image_card(
+        self, index: int, image: ValidationImage | None, labels: dict[tuple[str, str], str]
+    ) -> None:
+        combo, other = self.image_combos[index], (self.session.moving, self.session.fixed)[index]
+        combo.clear()
+        for row, entry in enumerate(self.study.images):
+            combo.addItem(labels[image_key(entry.image)], row)
+            combo.setItemData(row, entry.image.path, Qt.ItemDataRole.ToolTipRole)
+            if other is not None and image_key(entry.image) == image_key(other):
+                combo.model().item(row).setEnabled(False)  # An image cannot be compared with itself.
+        rows = [row for row, entry in enumerate(self.study.images) if image is not None and entry.image is image]
+        combo.setCurrentIndex(rows[0] if rows else -1)
+        self.image_labels[index].setText(
+            "No image"
+            if image is None
+            else f"Extent XY: {image.geometry.shape[1] * image.geometry.spacing[0]:.6g} x "
+            f"{image.geometry.shape[0] * image.geometry.spacing[1]:.6g} um; origin XY: {image.geometry.origin} um; "
+            f"calibration: {image.calibration_source}"
+        )
+        self.image_labels[index].setToolTip(image.path if image else "Choose a calibrated image.")
+        self._refresh_channels(index, image)
+
+    def _refresh_pair_table(self, labels: dict[tuple[str, str], str]) -> None:
+        """List complete pairs, those with a registration first."""
+        moving_keys = registered_moving_keys(self.study)
+        order = list(PAIR_STATUS)
+        rows = [(pair, pair_status(pair, moving_keys)) for pair in self.study.pairs]
+        rows = [(pair, status) for pair, status in rows if status != "incomplete" or has_evidence(pair.session)]
+        rows.sort(key=lambda row: order.index(row[1]))
+        self.pair_table.setRowCount(len(rows))
+        for row, (pair, status) in enumerate(rows):
+            fixed, moving = (labels.get(key, "No image") for key in pair_keys(pair))
+            text, tooltip = PAIR_STATUS[status]
+            registrations = sum(candidate.kind != "aligned" for candidate in pair.session.candidates)
+            if registrations > 1:
+                text += f" ({registrations})"
+            for column, value in enumerate((moving, fixed, text, "", "")):
+                item = QTableWidgetItem(value)
+                item.setToolTip(tooltip if column == 2 else value)
+                self.pair_table.setItem(row, column, item)
+            self.pair_table.item(row, 0).setData(Qt.ItemDataRole.UserRole, pair.id)
+            if pair.id == self._pair_id:
+                self.pair_table.selectRow(row)
+        if not any(pair.id == self._pair_id for pair, _status in rows):
+            self.pair_table.clearSelection()
+        self._update_pair_progress()
+
+    def _update_pair_progress(self) -> None:
+        """Update landmark counts and analysis outcomes without rebuilding the pair list."""
+        pairs = {pair.id: pair for pair in self.study.pairs}
+        for row in range(self.pair_table.rowCount()):
+            pair = pairs.get(self.pair_table.item(row, 0).data(Qt.ItemDataRole.UserRole))
+            if pair is None:
+                continue
+            outcome = "Yes" if pair.id in self._results else "Failed" if pair.id in self._failures else ""
+            self.pair_table.item(row, 3).setText(str(len(pair.session.landmarks) or ""))
+            self.pair_table.item(row, 4).setText(outcome)
+
+    def _update_actions(self) -> None:
+        """Enable study-changing actions that apply to the selection and are safe while no analysis runs."""
+        idle = not self._workers
+        selected = len(self.image_table.selectionModel().selectedRows())
+        self.load_btn.setEnabled(idle)
+        self.group_btn.setEnabled(idle and selected > 0)
+        self.remove_image_btn.setEnabled(idle and selected > 0)
+        self.edit_image_btn.setEnabled(idle and selected == 1)
+        registered = is_registered(self.session)
+        self.swap_btn.setEnabled(
+            idle and not registered and self.session.fixed is not None and self.session.moving is not None
+        )
+        self.swap_btn.setToolTip(
+            "A registered pair keeps the direction of its registration."
+            if registered
+            else "Exchange both images with their landmarks and masks. Existing results are cleared."
+        )
+        self.registration_combo.setEnabled(len(self.session.candidates) > 1)
+        self.remove_registration_btn.setEnabled(idle and bool(self.session.candidates))
+        self.align_btn.setEnabled(idle and self._pair_status() == "unregistered")
 
     def _refresh_channels(self, index: int, image: ValidationImage | None) -> None:
         combo = self.channels[index]
@@ -1401,13 +1617,12 @@ class ImageValidationWindow(Window):
             combo.setEnabled(image is not None)
 
     def open_path(self, path: str | Path) -> None:
-        """Open a saved study or import every compatible native registration path."""
+        """Open a saved study or import every registration path with its images."""
         if str(path).endswith(".i2validate.json"):
             study, changes = load_validation_study(path)
-            for pair in study.pairs:
-                for image in (pair.session.fixed, pair.session.moving):
-                    if image is not None and not self._confirm_calibration(image):
-                        return
+            if not all(self._confirm_calibration(entry.image) for entry in study.images):
+                return
+            complete_study_pairs(study)
             self.invalidate()
             self._clear_study_results()
             self.study, self._pair_index = study, 0
@@ -1426,107 +1641,59 @@ class ImageValidationWindow(Window):
             self._set_status("\n".join(issues) or "No registration paths were found.", "No registrations imported")
             return
         staged = self.study.model_copy(deep=True)
-        reference = next((pair.session.fixed for pair in staged.pairs if pair.session.fixed), None)
-        if reference is None:
-            references: list[ValidationImage] = []
-            for _candidate, fixed, _moving in choices:
-                if not any(
-                    Path(image.path).resolve() == Path(fixed.path).resolve()
-                    and image.geometry == fixed.geometry
-                    and image.reader_kws == fixed.reader_kws
-                    for image in references
-                ):
-                    references.append(fixed)
-            reference = references[0]
-            if len(references) > 1:
-                labels = [
-                    f"{image.path}; spacing XY {image.geometry.spacing} um; origin XY {image.geometry.origin} um; "
-                    f"reader {image.reader_kws}"
-                    for image in references
-                ]
-                name, ok = QInputDialog.getItem(
-                    self,
-                    "Choose shared fixed reference",
-                    "Import all paths using this reference",
-                    labels,
-                    editable=False,
-                )
-                if not ok:
-                    return
-                reference = references[labels.index(name)].model_copy(deep=True)
-        if not self._confirm_calibration(reference):
-            return
+        settings = {name: getattr(self.session, name) for name in STUDY_SETTINGS}
         added: list[tuple[str, str]] = []
+        turned: list[str] = []
         for candidate, fixed, moving in choices:
-            adopt_validation_calibration(fixed, reference)
-            for pair in staged.pairs:
-                adopt_validation_calibration(moving, pair.session.moving)
-            try:
-                require_same_pair(
-                    ValidationSession(fixed=reference, moving=moving), fixed, moving, allow_user_calibration=True
-                )
-            except ValueError:
-                issues.append(f"{candidate.name}: incompatible fixed reference ({fixed.path}).")
+            pool = {image_key(entry.image): entry.image for entry in staged.images}
+            keys = image_key(fixed), image_key(moving)
+            if keys[0] == keys[1]:
+                issues.append(f"{candidate.name}: the fixed and moving image are the same.")
                 continue
-            pair = next(
-                (
-                    pair
-                    for pair in staged.pairs
-                    if pair.session.moving is not None
-                    and Path(pair.session.moving.path).resolve() == Path(moving.path).resolve()
-                    and pair.session.moving.reader_kws == moving.reader_kws
-                ),
-                None,
-            )
+            for key, image in zip(keys, (fixed, moving), strict=True):
+                adopt_validation_calibration(image, pool.get(key))
+            session = ValidationSession(fixed=pool.get(keys[0], fixed), moving=pool.get(keys[1], moving), **settings)
+            try:
+                require_same_pair(session, fixed, moving, allow_user_calibration=True)
+            except ValueError:
+                issues.append(f"{candidate.name}: its image calibration differs from the images already loaded.")
+                continue
+            pair = find_pair(staged, *keys)
             if pair is not None and any(
                 c.path == candidate.path and c.source == candidate.source for c in pair.session.candidates
             ):
                 issues.append(f"{candidate.name}: already loaded; skipped duplicate.")
                 continue
-            if not self._confirm_calibration(moving):
+            if not all(self._confirm_calibration(image) for image in (session.fixed, session.moving)):
                 return
             if pair is None:
-                pair = next(
-                    (pair for pair in staged.pairs if pair.session.moving is None and not pair.session.candidates), None
-                )
-                if pair is None:
-                    pair = ValidationPair()
-                    staged.pairs.append(pair)
-                pair.session.fixed = reference.model_copy(deep=True)
-                pair.session.moving = moving
-            elif pair.session.fixed is None:
-                pair.session.fixed = reference.model_copy(deep=True)
-            try:
-                require_same_pair(pair.session, fixed, moving, allow_user_calibration=True)
-            except ValueError as exc:
-                issues.append(f"{candidate.name}: {exc}")
-                continue
+                pair = find_pair(staged, *keys[::-1])
+                if pair is not None and not is_registered(pair.session):
+                    swap_session(pair.session)
+                    turned.append(pair.id)
+                else:
+                    pair = ValidationPair(session=session)
+                    staged.pairs = [*staged.pairs, pair]
             pair.session.candidates = [*pair.session.candidates, candidate]
             added.append((pair.id, candidate.id))
         if added:
-            for pair in staged.pairs:
-                if pair.session.fixed is None:
-                    pair.session.fixed = reference.model_copy(deep=True)
+            previous = self.study.pairs[self._pair_index]
+            complete_study_pairs(staged, {*self._results, *self._failures, previous.id})
             # Validate the full staged import before changing the live study or its results.
             staged = ValidationStudy.model_validate(staged.model_dump())
-            previous = self.study.pairs[self._pair_index]
             self._generation += 1
             self._cancel.set()
             for pair_id, candidate_id in added:
                 self._drop_result(pair_id)
                 self._selected_candidates[pair_id] = candidate_id
+            if turned:
+                self.undo_stack.clear()
+                for pair_id in turned:
+                    self._camera_states.pop(pair_id, None)
             self.study = staged
-            target_id = previous.id if any(pair_id == previous.id for pair_id, _ in added) else added[0][0]
-            self._pair_index = next(i for i, pair in enumerate(staged.pairs) if pair.id == target_id)
-            self.session = staged.pairs[self._pair_index].session
             self._dirty = True
-            self._adding_pair, self._pending_pair = False, None
-            self.pan_btn.setChecked(True)
-            if previous.id != self._pair_id:
-                self._offer_landmark_copy(previous)
-            self._refresh_inputs()
-            self._load_views()
-            self._display_analysis()
+            target_id = previous.id if any(pair_id == previous.id for pair_id, _ in added) else added[0][0]
+            self._show_pair(next(i for i, pair in enumerate(staged.pairs) if pair.id == target_id))
         self._set_status(
             "\n".join(issues)
             if issues
@@ -1599,57 +1766,19 @@ class ImageValidationWindow(Window):
             self._refresh_inputs()
             self._load_views()
 
-    def choose_image(self, index: int) -> None:
-        """Choose the fixed reference or load additional moving images into separate pairs."""
-        if index == 1:
-            self.choose_moving_images()
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Choose fixed image")
-        if path:
-            self._set_fixed_image(path)
-
-    def _set_fixed_image(self, path: str | Path) -> None:
-        """Set the shared reference using the existing calibration and replacement checks."""
-        image = self._try(partial(inspect_validation_image, path))
-        if not image or not self._confirm_calibration(image):
-            return
-        existing = self.session.fixed
-        changed = existing is not None and (
-            Path(existing.path).resolve() != Path(image.path).resolve()
-            or existing.geometry != image.geometry
-            or existing.reader_kws != image.reader_kws
-        )
-        if changed and (self.session.candidates or len(self.study.pairs) > 1):
-            self._set_status("The image must match its registration and reference. Start a new pair or study.")
-            return
-        if changed and (self.session.landmarks or self.session.fixed_mask):
-            if not hp.confirm(
-                self, "Replacing the fixed image removes landmarks and the fixed mask placed on the previous image."
-            ):
-                return
-            self.undo_stack.clear()
-            self.session.landmarks, self.session.mask_pairs, self.session.fixed_mask = [], [], None
-        self.invalidate()
-        self.session.fixed = image
-        for pair in self.study.pairs:
-            if pair.session.fixed is None:
-                pair.session.fixed = image.model_copy(deep=True)
-        self._refresh_inputs()
-        self._load_views()
-
     def remove_candidate(self) -> None:
         """Remove the selected registration without touching its source files."""
-        item = self.candidate_list.currentItem()
-        if item is not None:
-            _pair_id, candidate_id = item.data(Qt.ItemDataRole.UserRole)
-            if not hp.confirm(self, f"Remove {item.text()} from the study? Its files are not changed."):
-                return
-            self.invalidate()
-            self.session.candidates = [c for c in self.session.candidates if c.id != candidate_id]
-            self._selected_candidates.pop(self._pair_id, None)
-            self._refresh_inputs()
-            self._ensure_transform()
-            self._refresh_landmarks(sync_layers=False)
+        candidate = self._active_candidate()
+        if candidate is None or self._workers:
+            return
+        if not hp.confirm(self, f"Remove {candidate.name} from this pair? Its files are not changed."):
+            return
+        self.invalidate()
+        self.session.candidates = [c for c in self.session.candidates if c.id != candidate.id]
+        self._selected_candidates.pop(self._pair_id, None)
+        self._refresh_inputs()
+        self._ensure_transform()
+        self._refresh_landmarks(sync_layers=False)
 
     def _channel_changed(self, index: int, channel: int) -> None:
         if self._updating or channel < 0:
@@ -1818,6 +1947,8 @@ class ImageValidationWindow(Window):
         self._load_mask_overlays()
         self._landmark_edit_mode()
         self._ensure_transform()
+        if self._reuse:
+            self._show_reused_point()
         if self._pair_id in self._camera_states:
             self._syncing = True
             try:
@@ -1961,6 +2092,8 @@ class ImageValidationWindow(Window):
         finally:
             self._updating = False
         self._refresh_localization_label()
+        self._update_pair_progress()
+        self.reuse_btn.setEnabled(bool(reusable_points(self.study, self.study.pairs[self._pair_index])))
 
     def _landmark_edited(self, item: QTableWidgetItem) -> None:
         if self._updating:
@@ -2044,7 +2177,11 @@ class ImageValidationWindow(Window):
     def _transform_key(self) -> tuple | None:
         if self.session.fixed is None or self.session.moving is None:
             return None
-        candidate = self._active_candidate() or IDENTITY
+        candidate = self._active_candidate()
+        if candidate is None:
+            if self._pair_status() == "unregistered":
+                return None
+            candidate = IDENTITY
         return (
             self._pair_id,
             candidate.id,
@@ -2184,6 +2321,7 @@ class ImageValidationWindow(Window):
     def _landmark_edit_mode(self, _state: int = 0) -> None:
         if not self.add_btn.isChecked():
             self._adding_pair = False
+            self._reuse = []
             self._clear_pending()
         for layer in self.point_layers:
             layer.mode = "pan_zoom" if self._adding_pair else "select"
@@ -2218,6 +2356,8 @@ class ImageValidationWindow(Window):
     def _clear_pending(self) -> None:
         self._pending_pair, self._suggestion = None, None
         self._assist_generation += 1
+        if hasattr(self, "_skip_shortcut"):
+            self._skip_shortcut.setEnabled(False)
         for shortcut in self._accept_shortcuts:
             shortcut.setEnabled(False)
         for index in range(len(self.views)):
@@ -2243,6 +2383,7 @@ class ImageValidationWindow(Window):
             return
         self.add_btn.setChecked(True)
         self._adding_pair = True
+        self._reuse = []
         self._clear_pending()
         self.tabs.setCurrentIndex(1)
         self._landmark_edit_mode()
@@ -2273,7 +2414,17 @@ class ImageValidationWindow(Window):
         if image is None or not image.geometry.contains(np.array(xy)):
             self._set_status("Click inside the image to place a landmark.")
             return
-        if index == 0:
+        if self._reuse:
+            if index == self._reuse_index:
+                self._set_status("This point is already placed here. Click its counterpart in the other image.")
+                return
+            placed = self._reuse[0][1]
+            self._add_landmark(
+                ValidationLandmark(fixed=placed, moving=xy)
+                if self._reuse_index == 0
+                else ValidationLandmark(fixed=xy, moving=placed)
+            )
+        elif index == 0:
             self._clear_pending()
             self._pending_pair = xy
             self._show_pending(0, xy)
@@ -2288,6 +2439,13 @@ class ImageValidationWindow(Window):
 
     def _add_landmark(self, landmark: ValidationLandmark) -> None:
         self._clear_pending()
+        if self._reuse:
+            # The same identifier marks the same feature across pairs.
+            source, _xy = self._reuse.pop(0)
+            landmark = landmark.model_copy(update={"id": source.id, "note": source.note})
+            self._set_landmarks([*self.session.landmarks, landmark], "Reuse point")
+            self._continue_reuse()
+            return
         self._set_landmarks([*self.session.landmarks, landmark], "Add landmark")
         self.landmark_table.selectRow(len(self.session.landmarks) - 1)
         self._landmark_edit_mode()
@@ -2306,7 +2464,11 @@ class ImageValidationWindow(Window):
         """Search the moving image for the fixed content near the registration's prediction."""
         transform = self._current_transform()
         if transform is None:
-            self._set_status("The registration is still loading; click the moving image to place the point.")
+            self._set_status(
+                "This pair has no registration to search through; click the moving image to place the point."
+                if self._pair_status() == "unregistered"
+                else "The registration is still loading; click the moving image to place the point."
+            )
             return
         template_um, search_um = self._assist_sizes()
         fixed, moving = self.session.fixed.model_copy(), self.session.moving.model_copy()
@@ -2376,7 +2538,11 @@ class ImageValidationWindow(Window):
             return
         transform = self._current_transform()
         if transform is None:
-            self._set_status("The registration is still loading. Try again in a moment.")
+            self._set_status(
+                "This pair has no registration. Add one, or use Compare as aligned in Inputs."
+                if self._pair_status() == "unregistered"
+                else "The registration is still loading. Try again in a moment."
+            )
             return
         from image2image.utils.validation_auto import detect_landmarks
 
@@ -2449,7 +2615,14 @@ class ImageValidationWindow(Window):
         if path:
 
             def load() -> None:
-                points = import_validation_landmarks(path, self.session, self.session.landmark_units)
+                swap = landmarks_csv_reversed(path, self.session)
+                if swap and not hp.confirm(
+                    self,
+                    "This file lists the images in the opposite order. Import it with its fixed and moving "
+                    "coordinates exchanged?",
+                ):
+                    return
+                points = import_validation_landmarks(path, self.session, self.session.landmark_units, swap=swap)
                 landmarks, renames = merge_landmarks(self.session.landmarks, points)
                 self._set_landmarks(landmarks, "Import landmarks")
                 message = f"Imported {len(points)} landmark(s)."
@@ -2524,10 +2697,15 @@ class ImageValidationWindow(Window):
             reader.close()
         self.invalidate()
         setattr(self.session, "fixed_mask" if index == 0 else "moving_mask", mask)
-        others = [pair for pair in self.study.pairs if pair.id != self._pair_id]
-        if index == 0 and others and hp.confirm(self, "Use this fixed mask for every image pair?"):
-            for pair in others:
-                pair.session.fixed_mask = mask.model_copy(deep=True)
+        image = self.session.fixed if index == 0 else self.session.moving
+        others = [
+            (pair, pair_keys(pair).index(image_key(image)))
+            for pair in self.study.pairs
+            if image is not None and pair.id != self._pair_id and image_key(image) in pair_keys(pair)
+        ]
+        if others and hp.confirm(self, f"Use this mask in the other {len(others)} pair(s) with {image_name(image)}?"):
+            for pair, role in others:
+                setattr(pair.session, "fixed_mask" if role == 0 else "moving_mask", mask.model_copy(deep=True))
                 self._drop_result(pair.id)
         if self.session.fixed_mask and self.session.moving_mask:
             labels = []
@@ -2606,13 +2784,24 @@ class ImageValidationWindow(Window):
         self._start_analysis(all_pairs=False)
 
     def start_analysis_all(self) -> None:
-        """Analyze every moving image sequentially with independent pair outcomes."""
+        """Analyze pairs with evidence sequentially, with independent outcomes."""
         self._start_analysis(all_pairs=True)
 
     def _start_analysis(self, all_pairs: bool) -> None:
         if self._workers:
             return
-        pairs = self.study.pairs if all_pairs else [self.study.pairs[self._pair_index]]
+        pairs = [self.study.pairs[self._pair_index]]
+        if all_pairs:
+            moving_keys = registered_moving_keys(self.study)
+            pairs = [pair for pair in self.study.pairs if is_analyzable(pair, pair_status(pair, moving_keys))]
+            if not pairs:
+                self._set_status(
+                    "No pair has a registration, landmarks or masks. Use Analyze pair for the selected pair."
+                )
+                return
+        elif self._pair_status() == "unregistered":
+            self._set_status("This pair has no registration. Add one, or use Compare as aligned in Inputs.")
+            return
         force = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
         if all_pairs and not force:
             pairs = [pair for pair in pairs if pair.id not in self._results]
@@ -2654,8 +2843,7 @@ class ImageValidationWindow(Window):
         self.run_btn.setEnabled(False)
         self.run_all_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
-        for button in (*self.geometry_buttons, *self.remove_image_buttons):
-            button.setEnabled(False)
+        self._update_actions()
         self._set_status(
             "Loading registration definitions..." if self.session.candidates else "Analyzing aligned images..."
         )
@@ -2699,6 +2887,7 @@ class ImageValidationWindow(Window):
         )
         self.analysis = self._results.get(self._pair_id)
         self._result_directory = self._directories.get(self._pair_id)
+        self._update_pair_progress()
         if self.analysis is None:
             return
         rows = comparison_rows(self.analysis)
@@ -2744,9 +2933,7 @@ class ImageValidationWindow(Window):
         self.run_btn.setEnabled(True)
         self.run_all_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
-        for index, image in enumerate((self.session.fixed, self.session.moving)):
-            self.geometry_buttons[index].setEnabled(image is not None)
-            self.remove_image_buttons[index].setEnabled(image is not None)
+        self._update_actions()
         if self._cancel.is_set() and not self._closing:
             self._set_status("Analysis cancelled. Inputs are ready for a new run.")
         if self._closing and not self._transform_workers and not self._assist_workers:
@@ -2895,12 +3082,8 @@ class ImageValidationWindow(Window):
             return
         result = self.analysis.candidates[self.result_candidate.currentIndex()]
         self._selected_candidates[self._pair_id] = result.id
-        with hp.qt_signals_blocked(self.candidate_list):
-            for row in range(self.candidate_list.count()):
-                item = self.candidate_list.item(row)
-                if item is not None and item.data(Qt.ItemDataRole.UserRole) == (self._pair_id, result.id):
-                    self.candidate_list.setCurrentItem(item)
-                    break
+        with hp.qt_signals_blocked(self.registration_combo):
+            self.registration_combo.setCurrentIndex(max(self.registration_combo.findData(result.id), 0))
         with hp.qt_signals_blocked(self.summary_table):
             self.summary_table.selectRow(self.result_candidate.currentIndex())
         self._ensure_transform()
@@ -3223,11 +3406,13 @@ class ImageValidationWindow(Window):
         name, ok = QInputDialog.getText(self, "Report directory", "New directory name", text="validation-report")
         if not ok or not name or Path(name).name != name:
             return
+        used = {pair.id for pair in used_pairs(self.study)} | {*self._results, *self._failures}
+        pairs = [pair for pair in self.study.pairs if pair.id in used]
         outcomes = [
             PairAnalysis(pair.id, pair.name, self._results.get(pair.id), self._failures.get(pair.id, ""))
-            for pair in self.study.pairs
+            for pair in pairs
         ]
-        analysis = StudyAnalysis(self.study.model_copy(deep=True), outcomes)
+        analysis = StudyAnalysis(self.study.model_copy(update={"pairs": pairs}).model_copy(deep=True), outcomes)
         path = self._try(
             partial(
                 export_validation_study_report,
