@@ -195,6 +195,6 @@ def test_report_includes_localization(tmp_path: Path) -> None:
     assert localization_rows({}) == []
     report = export_validation_report(analysis, tmp_path / "report")
     text = report.read_text()
-    assert "Localization error and corrected accuracy" in text and "Corrected RMS (um)" in text
+    assert ">Localization noise</h" in text and "Corrected RMS (um)" in text
     assert "corrected_rms_um" in (report.parent / "summary.csv").read_text()
     assert "fle_um" in (report.parent / "landmarks.csv").read_text()

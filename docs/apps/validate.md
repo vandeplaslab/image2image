@@ -145,10 +145,12 @@ Help bubbles beside the map selector, measurement tables, and downsample control
 
 **Export report...**, at the bottom of **Analysis**, creates a new directory containing:
 
-- A self-contained `report.html`, with a comparison summary, separate candidate sections, embedded diagnostic images,
-  readable metric tables, and expandable methods, input calibration, analysis settings, and provenance.
-- A paginated `report.pdf`, with measurements, diagnostic figures, exclusions, input calibration, software versions,
-  and method explanations, ready to share or print.
+- A self-contained `report.html` with an overview tab and one tab per image pair. Each pair opens with its landmark
+  error, followed by a table of what was measured, maps beside their measurements, input calibration, and settings.
+  On the landmark map, switch the background image, change the arrow length, or select a landmark to highlight it in
+  the table and direction plot. Methods are explained under **How this is measured**, and in an appendix when printed.
+- A paginated `report.pdf` with the same measurements and figures as one continuous document: every image pair in turn,
+  then an appendix with the methods.
 - Combined `summary.csv`, `landmarks.csv`, and `masks.csv`, with pair identifiers.
 - `results.json` and a copy of the versioned validation study, including pair failures.
 - A subdirectory per analyzed pair containing its HTML and PDF reports, candidate PNG figures, and compressed NPZ

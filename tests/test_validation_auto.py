@@ -252,6 +252,10 @@ def test_detected_landmarks_are_reviewable_and_reported_separately(tmp_path: Pat
         assert {"shift_um", "shift_valid", "shift_origin_xy_um"} <= set(arrays)
     report = export_validation_report(analysis, tmp_path / "report")
     text = report.read_text()
-    assert "Automatic evidence (image similarity" in text and "Automatic landmark residuals" in text
+    assert (
+        ">Automatic landmarks</h" in text
+        and ">Residual shift map</h" in text
+        and "Automatic landmark residuals" in text
+    )
     assert "automatic" in (report.parent / "landmarks.csv").read_text()
     assert (report.parent / "report.pdf").stat().st_size > 0
