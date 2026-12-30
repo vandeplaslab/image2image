@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -75,6 +77,24 @@ class ValidationImage(ValidationModel):
         if isinstance(value, int) and value < 0:
             raise ValueError("Display channel must be nonnegative.")
         return value
+
+
+@lru_cache(maxsize=4096)
+def _resolved_path(path: str) -> str:
+    return str(Path(path).resolve())
+
+
+def image_key(image: ValidationImage) -> tuple[str, str]:
+    """Identify an image by its file and reader settings, so scenes of one file are separate images."""
+    return _resolved_path(image.path), json.dumps(image.reader_kws, sort_keys=True)
+
+
+def image_name(image: ValidationImage | None) -> str:
+    """Return the filename of an image, with its scene when one was selected."""
+    if image is None:
+        return "No image"
+    scene = image.reader_kws.get("scene_index")
+    return Path(image.path).name + (f" [scene {scene}]" if scene is not None else "")
 
 
 class LandmarkRepeat(ValidationModel):
@@ -168,32 +188,54 @@ class ValidationPair(ValidationModel):
 
     @property
     def name(self) -> str:
-        """Return the moving image filename for display and reports."""
-        return Path(self.session.moving.path).name if self.session.moving else "New moving image"
+        """Return both image filenames, in mapping order, for display and reports."""
+        return f"{image_name(self.session.moving)} -> {image_name(self.session.fixed)}"
+
+
+class StudyImage(ValidationModel):
+    """An image available to every pair; images sharing a nonempty group are not paired automatically."""
+
+    image: ValidationImage
+    group: str = ""
 
 
 class ValidationStudy(ValidationModel):
-    """A collection of independent pair sessions sharing one fixed reference."""
+    """A pool of images and the independently annotated pairs formed from them.
 
-    schema_version: Literal["2.0", "2.1", "2.2"] = "2.2"
+    Pairs refer to the pooled image objects, so calibration and display settings are shared by every pair
+    using an image. Images found only in pairs are added to the pool.
+    """
+
+    schema_version: Literal["2.3"] = "2.3"
     tool: Literal["validate"] = "validate"
+    images: list[StudyImage] = Field(default_factory=list)
     pairs: list[ValidationPair] = Field(default_factory=lambda: [ValidationPair()], min_length=1)
 
     @model_validator(mode="after")
-    def shared_reference(self) -> ValidationStudy:
-        """Reject duplicate pair identifiers or incompatible fixed references."""
+    def linked_images(self) -> ValidationStudy:
+        """Link pairs to the image pool; reject duplicates, self-comparisons and conflicting calibration."""
         if len({pair.id for pair in self.pairs}) != len(self.pairs):
             raise ValueError("Pair identifiers must be unique.")
-        references = [pair.session.fixed for pair in self.pairs if pair.session.fixed is not None]
-        if references:
-            fixed = references[0]
-            for image in references[1:]:
-                if (
-                    Path(image.path).resolve() != Path(fixed.path).resolve()
-                    or image.geometry != fixed.geometry
-                    or image.reader_kws != fixed.reader_kws
-                ):
-                    raise ValueError("Every pair must use the same fixed image and calibration.")
+        pool = {image_key(entry.image): entry.image for entry in self.images}
+        if len(pool) != len(self.images):
+            raise ValueError("Each image can be added only once.")
+        for pair in self.pairs:
+            keys = []
+            for role in ("fixed", "moving"):
+                image = getattr(pair.session, role)
+                if image is None:
+                    continue
+                key = image_key(image)
+                keys.append(key)
+                if key not in pool:
+                    pool[key] = image
+                    self.images.append(StudyImage(image=image))
+                elif pool[key] is not image:
+                    if pool[key].geometry != image.geometry:
+                        raise ValueError(f"Every pair must use the same calibration for {image_name(image)}.")
+                    setattr(pair.session, role, pool[key])
+            if len(keys) == 2 and keys[0] == keys[1]:
+                raise ValueError(f"An image cannot be compared with itself: {image_name(pair.session.fixed)}.")
         return self
 
 

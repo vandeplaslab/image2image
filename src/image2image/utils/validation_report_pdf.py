@@ -445,7 +445,7 @@ def write_pdf_report(
             writer.add(
                 _heading("Landmark error by image pair"),
                 _Text("Independent landmarks only. Distances are in um in each moving image.", 8.5, _SOFT),
-                _Table(content.study_table(pairs)),
+                _Table(content.study_table(pairs), size=7),
             )
         for pair in pairs:
             writer.context = pair.name if study else ""
@@ -485,11 +485,8 @@ def _section(writer: _Writer, title: str, note: str, *blocks: _Block) -> None:
 
 def _write_pair(writer: _Writer, pair: ReportPair, include_paths: bool, *, study: bool) -> None:
     analysis = pair.analysis
-    fixed = content.file_name(analysis.session.fixed.path)
-    writer.add(
-        _Text(f"On {fixed} (fixed)" if study else content.pair_title(pair), 9.5, _SOFT, after=0),
-        _Text(f"Analyzed {content.date_text(analysis.created)}.", 9.5, _SOFT),
-    )
+    title = [] if study else [_Text(content.pair_title(pair), 9.5, _SOFT, after=0)]
+    writer.add(*title, _Text(f"Analyzed {content.date_text(analysis.created)}.", 9.5, _SOFT))
     comparison = [
         _Table(content.comparison_table(pair)),
         _Text("Distances are in um in the moving image.", 7.5, _SOFT),

@@ -173,14 +173,13 @@ def study_document(pairs: list[ReportPair], *, include_paths: bool) -> str:
     panels = [_panel("overview", _study_overview(pairs))]
     for index, pair in enumerate(pairs, 1):
         uid = f"pair-{index}"
-        tabs.append(_tab(uid, pair.name, _tab_note(pair)))
+        tabs.append(_tab(uid, pair.moving_image, f"on {pair.fixed_image}", _tab_note(pair)))
         body = f"<h2 class='name'>{escape(pair.name)}</h2>"
         if pair.analysis is None:
             body += f"<p class='sub'>{escape(pair.message)}</p>"
         else:
             body += (
-                f"<p class='meta'>On {escape(content.file_name(pair.analysis.session.fixed.path))}. "
-                f"Analyzed {escape(content.date_text(pair.analysis.created))}. "
+                f"<p class='meta'>Analyzed {escape(content.date_text(pair.analysis.created))}. "
                 f"<a href='{pair.folder}/report.html'>Report of this pair</a>, "
                 f"<a href='{pair.folder}/report.pdf'>PDF</a></p>" + _pair_body(pair, uid, 3, include_paths)
             )
@@ -205,10 +204,11 @@ def _page(title: str, body: str) -> str:
 
 
 # Study
-def _tab(uid: str, name: str, note: str) -> str:
+def _tab(uid: str, name: str, *notes: str) -> str:
+    lines = "".join(f"<small>{escape(note)}</small>" for note in notes)
     return (
         f"<button type='button' role='tab' id='tab-{uid}' data-tab='{uid}' aria-controls='{uid}'>"
-        f"{escape(name)}<small>{escape(note)}</small></button>"
+        f"{escape(name)}{lines}</button>"
     )
 
 
@@ -240,8 +240,9 @@ def _study_overview(pairs: list[ReportPair]) -> str:
     body = ""
     for target, row in zip(targets, table.rows, strict=True):
         body += f"<tr><td><a href='#{target}' data-open='{target}'>{escape(row[0])}</a></td>"
-        if len(row) == 2:
-            body += f"<td colspan='{len(table.columns) - 1}' class='muted'>{escape(row[1])}</td></tr>"
+        if len(row) < len(table.columns):
+            body += f"<td>{escape(row[1])}</td>"
+            body += f"<td colspan='{len(table.columns) - 2}' class='muted'>{escape(row[2])}</td></tr>"
         else:
             body += "".join(_cell("td", cell, i in table.numeric) for i, cell in enumerate(row[1:], 1)) + "</tr>"
     return (

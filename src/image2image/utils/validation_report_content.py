@@ -156,11 +156,17 @@ class ReportMaps:
 class ReportPair:
     """One image pair as presented in a report; ``folder`` prefixes links to its exported files."""
 
-    name: str
+    moving_image: str
+    fixed_image: str
     analysis: ValidationAnalysis | None = None
     error: str = ""
     maps: list[ReportMaps] = field(default_factory=list)
     folder: str = ""
+
+    @property
+    def name(self) -> str:
+        """Name both images in mapping order, as in the app."""
+        return f"{self.moving_image} -> {self.fixed_image}"
 
     @property
     def message(self) -> str:
@@ -283,11 +289,6 @@ def date_text(created: str) -> str:
         return created
     zone = moment.tzname() or ""
     return f"{moment.day} {moment:%B %Y, %H:%M} {zone}".strip()
-
-
-def file_name(path: str) -> str:
-    """Return the last component of a POSIX or Windows path."""
-    return path.replace("\\", "/").rsplit("/", 1)[-1]
 
 
 def privacy_text(include_paths: bool) -> str:
@@ -839,8 +840,7 @@ def setting_rows(analysis: ValidationAnalysis) -> Rows:
 
 def pair_title(pair: ReportPair) -> str:
     """Name the moving and fixed images of an analyzed pair."""
-    session = pair.analysis.session
-    return f"{file_name(session.moving.path)} (moving) on {file_name(session.fixed.path)} (fixed)"
+    return f"{pair.moving_image} (moving) on {pair.fixed_image} (fixed)"
 
 
 def study_table(pairs: list[ReportPair]) -> Table:
@@ -848,23 +848,21 @@ def study_table(pairs: list[ReportPair]) -> Table:
     rows = []
     for pair in pairs:
         if pair.analysis is None:
-            rows.append([pair.name, pair.message])
+            rows.append([pair.moving_image, pair.fixed_image, pair.message])
             continue
         # Columns that only exist for several candidates stay in the section of the pair.
-        rows.extend([pair.name, *row[:7]] for row in comparison_table(pair).rows)
-    return Table(
-        ["Moving image", "Registration", "Used", "Mean", "Median", "RMS", "P95", "Max"], rows, frozenset(range(2, 8))
-    )
+        rows.extend([pair.moving_image, pair.fixed_image, *row[:7]] for row in comparison_table(pair).rows)
+    columns = ["Moving image", "Fixed image", "Registration", "Used", "Mean", "Median", "RMS", "P95", "Max"]
+    return Table(columns, rows, frozenset(range(3, 9)))
 
 
 def study_sentence(pairs: list[ReportPair]) -> str:
     """Say what the study compares and how many pairs were measured."""
-    done = [pair for pair in pairs if pair.analysis is not None]
-    names = {file_name(pair.analysis.session.fixed.path) for pair in done}
-    text = f"{len(done)} of {len(pairs)} image pairs were analyzed"
-    if names:
-        text += f" against the shared fixed image {', '.join(sorted(names))}"
-    return f"{text}. Measurements are not pooled across image pairs."
+    done = sum(pair.analysis is not None for pair in pairs)
+    return (
+        f"{done} of {len(pairs)} image pairs were analyzed. Each moving image is evaluated against the fixed image of "
+        "its pair. Measurements are not pooled across image pairs."
+    )
 
 
 def landmark_values(candidate: CandidateAnalysis, *, automatic: bool) -> Table | None:

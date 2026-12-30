@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,12 @@ import numpy as np
 import pytest
 
 from image2image.models.validation import PairAnalysis, StudyAnalysis, ValidationPair, ValidationStudy
-from image2image.utils.validation import ValidationTransform, add_fixed_residuals, analyze_validation_session
+from image2image.utils.validation import (
+    ValidationTransform,
+    add_fixed_residuals,
+    analyze_validation_session,
+    load_validation_study,
+)
 from image2image.utils.validation_report import (
     _redact_paths,
     export_validation_report,
@@ -19,8 +25,6 @@ from image2image.utils.validation_report import (
 )
 from image2image.utils.validation_report_pdf import PAGE_HEIGHT, _Writer
 from test_validation import make_validation_session
-
-PDF_ORDER = ("first <b>", "second", "third", "fourth", "Appendix: methods")
 
 
 @pytest.mark.parametrize("include_paths", [False, True])
@@ -82,12 +86,19 @@ def record_pdf_text(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
 
 def test_study_report_has_a_tab_per_pair_and_a_continuous_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     session = make_validation_session(tmp_path)
+    analyses = [analyze_validation_session(session, tmp_path / f"maps-{index}") for index in range(2)]
     pairs = [ValidationPair(session=session.model_copy(deep=True)) for _ in range(4)]
+    # Pairs may have different fixed images, and one image can be moving in several pairs.
+    images = [("first <b>", "fixed-1"), ("second", "fixed-2"), ("second", "fixed-1"), ("fourth", "fixed-2")]
+    for pair, (moving, fixed) in zip(pairs, images, strict=True):
+        pair.session.moving.path, pair.session.fixed.path = moving, fixed
+    for analysis, pair in zip(analyses, pairs, strict=False):
+        analysis.session = pair.session
     outcomes = [
-        PairAnalysis(pairs[0].id, "first <b>", analyze_validation_session(session, tmp_path / "maps-1")),
-        PairAnalysis(pairs[1].id, "second", analyze_validation_session(session, tmp_path / "maps-2")),
-        PairAnalysis(pairs[2].id, "third", error="Image missing"),
-        PairAnalysis(pairs[3].id, "fourth"),
+        PairAnalysis(pairs[0].id, pairs[0].name, analyses[0]),
+        PairAnalysis(pairs[1].id, pairs[1].name, analyses[1]),
+        PairAnalysis(pairs[2].id, pairs[2].name, error="Image missing"),
+        PairAnalysis(pairs[3].id, pairs[3].name),
     ]
     written = record_pdf_text(monkeypatch)
     report = export_validation_study_report(StudyAnalysis(ValidationStudy(pairs=pairs), outcomes), tmp_path / "report")
@@ -99,10 +110,15 @@ def test_study_report_has_a_tab_per_pair_and_a_continuous_pdf(tmp_path: Path, mo
     assert set(re.findall(r"aria-controls='([^']+)'", text)) <= set(identifiers)
     assert "first &lt;b&gt;" in text and "first <b>" not in text
     assert "Analysis failed: Image missing" in text and "Not analyzed" in text
+    assert "shared fixed" not in text
+    tabs = re.findall(r"role='tab' .*?</button>", text)
+    assert "second<small>on fixed-2</small>" in tabs[2] and "second<small>on fixed-1</small>" in tabs[3]
+    assert all(f">{escape(pair.name)}</h2>" in text for pair in pairs)
 
     # The study PDF is written last: one document with every pair in order, then the methods.
     study = written[max(index for index, item in enumerate(written) if item == (1, "Registration validation study")) :]
-    places = [next(i for i, (page, item) in enumerate(study) if page > 1 and item == name) for name in PDF_ORDER]
+    order = [*(pair.name for pair in pairs), "Appendix: methods"]
+    places = [next(i for i, (page, item) in enumerate(study) if page > 1 and item == name) for name in order]
     assert places == sorted(places)
     assert study[places[0]][0] < study[places[1]][0] < study[places[-1]][0]
     assert [page for page, _ in study] == sorted(page for page, _ in study)
@@ -134,6 +150,41 @@ def test_fixed_residuals_follow_the_registration() -> None:
     # A moving-frame residual along +Y is half as long and along +X before the 90 degree rotation and 2x scale.
     assert (rows[0]["fixed_dx_um"], rows[0]["fixed_dy_um"]) == pytest.approx((2, 0), abs=1e-6)
     assert rows[1]["fixed_dx_um"] is None and rows[1]["fixed_dy_um"] is None
+
+
+def test_exported_study_opens_when_images_share_a_filename(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    for role in ("fixed", "moving"):
+        image = getattr(session, role)
+        path = tmp_path / f"private-{role}" / "image.ome.tiff"
+        path.parent.mkdir()
+        path.write_bytes(Path(image.path).read_bytes())
+        image.path = str(path)
+    session.candidates = []
+    study = ValidationStudy(pairs=[ValidationPair(session=session)])
+    outcome = PairAnalysis(study.pairs[0].id, study.pairs[0].name)
+    report = export_validation_study_report(StudyAnalysis(study, [outcome]), tmp_path / "report", include_paths=False)
+    [exported] = report.parent.glob("*.i2validate.json")
+    loaded, _changes = load_validation_study(exported)
+    assert [entry.image.path for entry in loaded.images] == ["image-1/image.ome.tiff", "image-2/image.ome.tiff"]
+    assert loaded.pairs[0].session.fixed is loaded.images[0].image
+    assert "private-" not in exported.read_text()
+
+
+def test_report_omits_directories_of_windows_images(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    session.candidates = []
+    for role in ("fixed", "moving"):
+        getattr(session, role).path = f"C:\\private folder\\{role}.tif"
+    session.moving.reader_kws = {"scene_index": 1}
+    study = ValidationStudy(pairs=[ValidationPair(session=session)])
+    outcome = PairAnalysis(study.pairs[0].id, study.pairs[0].name, error="Image missing")
+    report = export_validation_study_report(StudyAnalysis(study, [outcome]), tmp_path / "report", include_paths=False)
+    [record] = json.loads((report.parent / "results.json").read_text())["pairs"]
+    assert record["fixed_image"] == "fixed.tif" and record["moving_image"] == "moving.tif [scene 1]"
+    for path in report.parent.rglob("*"):
+        if path.suffix in (".json", ".csv", ".html"):
+            assert "private folder" not in path.read_text(), path.name
 
 
 def test_study_report_privacy_and_pair_statuses(tmp_path: Path) -> None:
