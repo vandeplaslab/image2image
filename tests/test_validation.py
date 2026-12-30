@@ -15,6 +15,7 @@ from image2image.models.validation import (
     MAX_GRID_PIXELS,
     ImageGeometry,
     MaskCorrespondence,
+    StudyImage,
     ValidationCandidate,
     ValidationLandmark,
     ValidationPair,
@@ -46,7 +47,7 @@ from image2image.utils.validation import (
     validation_contrast_limits,
     validation_image_pyramid,
 )
-from image2image.utils.validation_pairs import swap_session
+from image2image.utils.validation_pairs import complete_study_pairs, swap_session
 from image2image.utils.validation_report import export_validation_report, export_validation_study_report
 
 
@@ -556,6 +557,40 @@ def test_reversed_landmark_csv_is_recognised_and_swapped(tmp_path: Path) -> None
     assert landmarks_csv_reversed(path, session)
     assert import_validation_landmarks(path, session, "px", swap=True) == session.landmarks
     assert import_validation_landmarks(path, original, "px") == original.landmarks
+
+
+def test_landmark_csv_of_other_images_is_rejected(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    path = tmp_path / "landmarks.csv"
+    export_validation_landmarks(path, session)
+    text = path.read_text()
+    path.write_text(text.replace("moving.ome.tiff", "other.ome.tiff"))
+    with pytest.raises(ValueError, match="other"):
+        landmarks_csv_reversed(path, session)
+    # Every row counts, not only the first.
+    lines = text.splitlines()
+    lines[-1] = lines[-1].replace("fixed.ome.tiff,moving.ome.tiff", "moving.ome.tiff,fixed.ome.tiff")
+    path.write_text("\n".join(lines))
+    with pytest.raises(ValueError, match="does not match"):
+        landmarks_csv_reversed(path, session)
+    # Files without image names stay importable.
+    path.write_text("id,fixed_x,fixed_y,moving_x,moving_y\na,1,2,3,4\n")
+    assert not landmarks_csv_reversed(path, session)
+
+
+def test_opening_a_study_checks_images_without_a_saved_pair(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    images = []
+    for name in ("a", "b", "c"):
+        path = tmp_path / f"{name}.ome.tiff"
+        path.write_bytes(Path(session.fixed.path).read_bytes())
+        images.append(StudyImage(image=inspect_validation_image(path)))
+    study = ValidationStudy(images=images)
+    complete_study_pairs(study)
+    path = save_validation_study(tmp_path / "study", study)
+    assert not load_validation_study(path)[1]
+    Path(images[2].image.path).unlink()
+    assert load_validation_study(path)[1] == [f"Image missing: {images[2].image.path}."]
 
 
 def test_study_analysis_failure_isolation_and_export(tmp_path: Path) -> None:

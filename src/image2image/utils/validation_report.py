@@ -982,6 +982,7 @@ def export_validation_study_report(
             session = sessions[pair.pair_id]
             images = {"moving_image": image_name(session.moving), "fixed_image": image_name(session.fixed)}
             if not include_paths:
+                images = _redact_paths(images, sources)
                 pair = replace(
                     pair,
                     pair_id=_redact_paths(pair.pair_id, sources),

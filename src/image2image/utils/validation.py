@@ -563,7 +563,8 @@ def save_validation_study(path: str | Path, study: ValidationStudy) -> Path:
     if not path.name.endswith(".i2validate.json"):
         path = path.with_name(path.name + ".i2validate.json")
     validated = ValidationStudy.model_validate(
-        {**study.model_dump(), "pairs": [p.model_dump() for p in used_pairs(study)]}
+        # A study needs at least one pair, which also carries the study-wide settings.
+        {**study.model_dump(), "pairs": [p.model_dump() for p in used_pairs(study) or study.pairs[:1]]}
     )
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(validated.model_dump_json(indent=2) + "\n")
@@ -600,6 +601,11 @@ def load_validation_study(path: str | Path) -> tuple[ValidationStudy, list[str]]
         for entry in study.images:
             entry.group = "Fixed" if image_key(entry.image) in references else "Moving"
     notes += [f"{pair.name}: {change}" for pair in study.pairs for change in validation_input_changes(pair.session)]
+    # Untouched pairs are not saved, so their images are checked through the pool.
+    paired = {image_key(image) for pair in study.pairs for image in (pair.session.fixed, pair.session.moving) if image}
+    for entry in study.images:
+        if image_key(entry.image) not in paired:
+            notes += validation_input_changes(ValidationSession(fixed=entry.image))
     return study, notes
 
 
@@ -635,13 +641,23 @@ def _parse_enabled(value: str) -> bool:
 
 
 def landmarks_csv_reversed(path: str | Path, session: ValidationSession) -> bool:
-    """Return whether a CSV names this pair's images in the opposite roles; files without names are not reversed."""
+    """Return whether a CSV names this pair's images in the opposite roles; files without names are not reversed.
+
+    Raises ``ValueError`` when any row names other images, or when rows disagree about the direction.
+    """
     names = image_name(session.fixed), image_name(session.moving)
-    if names[0] == names[1]:
-        return False
     with Path(path).open(newline="", encoding="utf-8-sig") as stream:
-        row = next(csv.DictReader(stream), {})
-    return tuple(row.get(column) for column in CSV_IMAGE_COLUMNS) == names[::-1]
+        found = {tuple(row.get(column) or "" for column in CSV_IMAGE_COLUMNS) for row in csv.DictReader(stream)}
+    found.discard(("", ""))
+    if found <= {names}:
+        return False
+    if found == {names[::-1]}:
+        return True
+    listed = "; ".join(f"{moving or '?'} -> {fixed or '?'}" for fixed, moving in sorted(found))
+    raise ValueError(
+        f"The file lists {listed}, which does not match this pair ({names[1]} -> {names[0]}). Open the matching pair, "
+        f"or remove the {' and '.join(CSV_IMAGE_COLUMNS)} columns to import the coordinates anyway."
+    )
 
 
 def import_validation_landmarks(

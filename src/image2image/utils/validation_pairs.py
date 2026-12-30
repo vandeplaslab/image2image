@@ -159,8 +159,7 @@ def used_pairs(study: ValidationStudy) -> list[ValidationPair]:
         swapped = fixed is not None and moving is not None and order[fixed] > order[moving]
         if has_evidence(session) or swapped or session.downsample != 1 or session.landmark_units != "um":
             used.append(pair)
-    # A study needs at least one pair, which also carries the study-wide settings.
-    return used or study.pairs[:1]
+    return used
 
 
 def swap_session(session: ValidationSession) -> None:

@@ -14,11 +14,14 @@ from click.testing import CliRunner
 from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from qtpy.QtGui import QDragEnterEvent, QDropEvent, QTextDocument
-from qtpy.QtWidgets import QApplication, QDialog, QInputDialog, QTabWidget
+from qtpy.QtWidgets import QApplication, QDialog, QInputDialog
 
+import image2image.constants as constants
 from image2image.cli import cli
 from image2image.models.validation import (
     ImageGeometry,
+    LandmarkRepeat,
+    MaskCorrespondence,
     ValidationImage,
     ValidationLandmark,
     ValidationPair,
@@ -81,6 +84,26 @@ def _copies(source: Path | str, *names: str) -> list[Path]:
     for path in paths:
         path.write_bytes(Path(source).read_bytes())
     return paths
+
+
+def _modes(window: ImageValidationWindow) -> list[str]:
+    return [window.result_mode.itemData(index) for index in range(window.result_mode.count())]
+
+
+def _result_tabs(window: ImageValidationWindow) -> list[str]:
+    details = window.result_details
+    return [details.tabText(index) for index in range(details.count()) if details.isTabVisible(index)]
+
+
+def _with_masks(session: ValidationSession, tmp_path: Path) -> ValidationSession:
+    labels = np.zeros((32, 40), dtype=np.uint8)
+    labels[8:24, 8:30] = 1
+    for name in ("fixed", "moving"):
+        path = tmp_path / f"{name}-labels.tiff"
+        tifffile.imwrite(path, labels)
+        setattr(session, f"{name}_mask", inspect_validation_image(path, (2, 2)))
+    session.mask_pairs = [MaskCorrespondence(name="tissue", fixed_label=1, moving_label=1)]
+    return session
 
 
 def _column(window: ImageValidationWindow, column: int) -> list[str]:
@@ -219,6 +242,8 @@ def test_analysis_views_and_invalidation(
     assert window.export_btn.isEnabled()
     for index in range(window.result_mode.count()):
         window.result_mode.setCurrentIndex(index)
+        assert len(window.result_view.viewer.layers) > 0
+        assert window.diagnostic_help.toolTip() == constants.DIAGNOSTIC_HELP[window.result_mode.currentData()]
     old_directory = window._result_directory.name
     window.downsample.setValue(2)
     assert window.analysis is None
@@ -395,11 +420,13 @@ def test_results_without_independent_evidence(
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     assert window.analysis is not None, window.statusbar.currentMessage()
-    assert "add held-out landmark" in window.result_detail.text()
-    assert window.summary_table.item(0, 4).text() == "Unavailable"
+    assert "add held-out landmark" in window.missing_label.text()
+    assert window.summary_table.isHidden() and window.summary_title.isHidden()
+    assert _modes(window) == ["overlap", "area_change", "signed_jacobian"]
+    assert _result_tabs(window) == ["Fitting residuals", "Deformation"]
     assert window.fitting_table.item(0, 1).text() == "3"
     assert window.deformation_table.item(0, 1).text() == "100.0%"
-    assert "No segmentation masks supplied" in window.overlap_table.item(0, 6).text()
+    assert "No segmentation masks supplied" in window.missing_label.text()
     generation = window._generation
     window.views[0].viewer.layers["Image"].gamma = 1.5
     assert window.analysis is not None and window._generation == generation
@@ -550,6 +577,9 @@ def test_direct_image_analysis_and_section_controls(
     assert window.analysis.candidates[0].validation["rms"] == 5
     assert window.summary_table.item(0, 4).text() == "5"
     assert "original registration deformation is unknown" in window.result_detail.text()
+    # An identity mapping has neither fitting residuals nor deformation, which is not a missing measurement.
+    assert _modes(window) == ["overlap", "validation_errors"] and _result_tabs(window) == ["Landmark residuals"]
+    assert "Fitting" not in window.missing_label.text() and "Deformation" not in window.missing_label.text()
 
 
 def test_geometry_edit_remaps_native_annotations_and_invalidates_shared_results(
@@ -635,9 +665,10 @@ def test_analysis_layout_help_and_escaped_messages(validation_window: ImageValid
     ):
         assert analysis.isAncestorOf(widget)
     layout = analysis.layout()
+    controls = window.run_btn.parentWidget().layout()
     buttons = next(
         item.layout()
-        for item in (layout.itemAt(i) for i in range(layout.count()))
+        for item in (controls.itemAt(i) for i in range(controls.count()))
         if item.layout() is not None and item.layout().indexOf(window.run_btn) >= 0
     )
     assert [buttons.itemAt(i).widget() for i in range(3)] == [window.run_btn, window.run_all_btn, window.cancel_btn]
@@ -651,11 +682,6 @@ def test_analysis_layout_help_and_escaped_messages(validation_window: ImageValid
     toolbar = landmarks.itemAt(5).widget()
     assert all(toolbar.isAncestorOf(btn) for btn in (window.pan_btn, window.add_btn, window.edit_landmarks))
     assert landmarks.itemAt(6).widget() is window.landmark_table
-    for index in range(window.result_mode.count()):
-        window.result_mode.setCurrentIndex(index)
-        assert window.diagnostic_help.toolTip()
-    window.result_mode.setCurrentText("Nonpositive Jacobian")
-    assert "intentional reflections" in window.diagnostic_help.toolTip().lower()
     window._set_status("Cannot load <sample&1>.tiff\nTry another image.", "Input error")
     # the status bar shows plain text, so markup characters are displayed verbatim
     assert window.statusbar.currentMessage() == "Input error: Cannot load <sample&1>.tiff\nTry another image."
@@ -952,6 +978,47 @@ def test_analyzed_column_follows_invalidated_results(
     assert _column(window, 3) == ["2", "2"] and _column(window, 4) == ["", "Yes"]
 
 
+def test_registrations_in_both_directions_are_separate_pairs(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    path = Path(source.candidates[0].path)
+    config = json.loads(path.read_text())
+    for name in ("paths", "points_yx_px"):
+        config[f"fixed_{name}"], config[f"moving_{name}"] = config[f"moving_{name}"], config[f"fixed_{name}"]
+    reverse = path.with_name("reverse.i2r.json")
+    reverse.write_text(json.dumps(config))
+    window.open_path(path)
+    window.open_path(reverse)
+    assert _column(window, 0) == ["moving.ome.tiff", "fixed.ome.tiff"]
+    assert _column(window, 2) == ["Registered", "Registered"]
+    window.start_analysis_all()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert len(window._results) == 2 and not window._failures, window.statusbar.currentMessage()
+
+
+@pytest.mark.parametrize("change", ["undo", "decoys"])
+def test_changing_another_pair_discards_a_running_analysis(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, change: str
+) -> None:
+    window = validation_window
+    window.open_path(save_validation_study(tmp_path / "study", make_validation_study(tmp_path)))
+    if change == "undo":
+        window._set_landmarks(window.session.landmarks[:1], "Delete landmark")
+        window.pair_table.selectRow(1)
+        window.start_analysis_all()
+        window.undo_stack.undo()
+    else:
+        window._trials.start_decoys(2)
+        _click(window, 1, (10, 10))
+        window.start_analysis_all()
+        window.pair_table.selectRow(1)  # stores the completed trial in the first pair
+        assert window.study.pairs[0].session.decoys
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert not window._results and _column(window, 4) == ["", ""]
+
+
 def test_unregistered_pairs_are_blocked_until_confirmed_as_aligned(
     validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
 ) -> None:
@@ -991,6 +1058,31 @@ def test_mask_is_offered_to_pairs_sharing_its_image(
     assert len(prompts) == 1 and "moving.ome.tiff" in prompts[0]
     assert first.moving_mask is not None and third_pair.fixed_mask is not None
     assert second.fixed_mask is None and second.moving_mask is None and third_pair.moving_mask is None
+
+
+def test_shared_mask_initializes_label_pairs_of_every_pair(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [third] = _copies(source.moving.path, "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, third)
+    monkeypatch.setattr("image2image.qt.dialog_validate.hp.confirm", lambda *_args: True)
+    masks = []
+    for name, labels in (("one", (1, 2)), ("two", (2, 3)), ("three", (3, 4))):
+        array = np.full((32, 40), labels[0], dtype=np.uint8)
+        array[:, 20:] = labels[1]
+        tifffile.imwrite(tmp_path / f"{name}.tiff", array)
+        masks.append(inspect_validation_image(tmp_path / f"{name}.tiff", (2, 2)))
+    window.pair_table.selectRow(1)  # third -> fixed
+    window.set_mask(1, masks[0])
+    window.pair_table.selectRow(0)  # moving -> fixed
+    window.set_mask(0, masks[1])
+    second = window.study.pairs[1].session
+    assert [(p.fixed_label, p.moving_label) for p in second.mask_pairs] == [(2, 2)]
+    # Labels that belonged to the replaced mask are not kept.
+    window.set_mask(0, masks[2])
+    assert second.mask_pairs == []
 
 
 def test_rgb_display_during_analysis_keeps_measurements_and_native_background(
@@ -1046,7 +1138,7 @@ def test_validation_error_legend_labels_and_shared_color_scale(
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     window.result_mode.setCurrentIndex(1)
-    assert not window.validation_legend.isHidden()
+    assert not window.validation_legend.isHidden() and not window.result_candidate.isHidden()
     summary = window.validation_summary.text()
     assert "2/2 eligible landmarks evaluated" in summary and "3 supplied, 1 excluded" in summary
     assert "Mean: 2.5 um" in summary and "Max: 5 um" in summary
@@ -1080,7 +1172,7 @@ def test_validation_error_legend_labels_and_shared_color_scale(
 
 
 @pytest.mark.parametrize("evidence", ["missing", "fitting", "disabled"])
-def test_validation_error_legend_explains_missing_measurements(
+def test_missing_landmark_accuracy_is_explained_and_not_offered(
     validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, evidence: str
 ) -> None:
     session = make_validation_session(tmp_path)
@@ -1096,16 +1188,14 @@ def test_validation_error_legend_explains_missing_measurements(
     window.open_path(save_validation_session(tmp_path / "unavailable-legend", session))
     window.start_analysis()
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
-    window.result_mode.setCurrentIndex(1)
-    assert not window.validation_legend.isHidden() and not window.error_labels.isEnabled()
-    assert "No independent validation errors to display" in window.validation_summary.text()
-    assert "Validation error (um)" not in window.result_view.viewer.layers
+    assert "validation_errors" not in _modes(window) and window.validation_legend.isHidden()
+    assert ("Landmark residuals" in _result_tabs(window)) == (evidence != "missing")
     expected = {
-        "missing": "Add independent landmark pairs",
+        "missing": "add held-out landmark pairs",
         "fitting": "Reuses a known fitting landmark",
         "disabled": "Excluded &lt;sample&amp;1&gt;",
     }
-    assert expected[evidence] in window.validation_summary.text()
+    assert expected[evidence] in window.missing_label.text()
 
 
 def test_validation_zero_errors_have_real_values_and_visible_color_scale(
@@ -1173,22 +1263,147 @@ def test_cancelled_batch_leaves_existing_pairs_and_readers_unchanged(
     assert window._readers == readers
 
 
-def test_analysis_measurement_tables_fill_their_panels(validation_window: ImageValidationWindow, qtbot: QtBot) -> None:
+def test_analysis_measurement_tables_fill_their_panels(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
     window = validation_window
+    session = _with_masks(make_validation_session(tmp_path), tmp_path)
+    window.open_path(save_validation_session(tmp_path / "session", session))
     window.show()
     window.resize(1600, 1000)
-    window.tabs.setCurrentIndex(3)
-    details = window.tabs.widget(3).findChild(QTabWidget)
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    details = window.result_details
     for index, table in enumerate(
         (window.error_table, window.fitting_table, window.overlap_table, window.deformation_table)
     ):
+        assert details.isTabVisible(index)
         details.setCurrentIndex(index)
         qtbot.waitUntil(lambda table=table: table.isVisible() and table.height() > 100)
         panel = table.parentWidget()
         assert table.height() >= panel.contentsRect().height() - 2
         assert table.width() >= panel.contentsRect().width() - 45
-    window.resize(1600, 1200)
-    qtbot.waitUntil(lambda: window.deformation_table.height() >= window.deformation_table.parentWidget().height() - 2)
+    height = window.deformation_table.height()
+    window.resize(1600, 1700)
+    qtbot.waitUntil(lambda: window.deformation_table.height() > height + 100)
+
+
+def test_results_appear_only_with_measurements(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    window = validation_window
+    session = _with_masks(make_validation_session(tmp_path), tmp_path)
+    results = (window.summary_table, window.result_mode, window.result_details)
+    window.tabs.setCurrentIndex(3)
+    assert all(widget.isHidden() for widget in (*results, window.missing_label))
+    assert window.view_stack.currentIndex() == 0  # The images, not an empty result viewer.
+    window.open_path(save_validation_session(tmp_path / "session", session))
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert not any(widget.isHidden() for widget in (*results, window.missing_label))
+    assert window.view_stack.currentIndex() == 1 and window.result_candidate.isHidden()  # Only one registration.
+    assert _modes(window) == ["overlap", "validation_errors", "mask_disagreement", "area_change", "signed_jacobian"]
+    assert _result_tabs(window) == ["Landmark residuals", "Fitting residuals", "Region overlap", "Deformation"]
+    hidden = [window.summary_table.isColumnHidden(column) for column in range(window.summary_table.columnCount())]
+    assert hidden == [False] * 7 + [True] * 2
+    missing = window.missing_label.text()
+    assert all(name in missing for name in ("Residual shift map", "Automatic landmarks", "Direction bias"))
+    assert "Region overlap" not in missing and "Deformation" not in missing
+    window.tabs.setCurrentIndex(0)
+    assert window.view_stack.currentIndex() == 0
+    window.tabs.setCurrentIndex(3)
+    window.downsample.setValue(2)
+    assert all(widget.isHidden() for widget in (*results, window.missing_label))
+    assert window.view_stack.currentIndex() == 0
+
+
+def test_empty_tables_are_replaced_by_messages(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    tables = (window.image_table, window.pair_table, window.landmark_table, window.mask_table)
+    assert all(table.isHidden() for table in tables) and not window.pair_message.isHidden()
+    _load_images(window, monkeypatch, source.fixed.path)
+    assert not window.image_table.isHidden() and window.pair_table.isHidden()
+    assert "at least two images" in window.pair_message.text()
+    _load_images(window, monkeypatch, source.moving.path)
+    assert not window.pair_table.isHidden() and window.pair_message.isHidden()
+    window.add_mask_pair()
+    assert not window.mask_table.isHidden()
+    window.mask_table.selectRow(0)
+    window.delete_mask_pair()
+    assert window.mask_table.isHidden()
+    window._set_landmarks(source.landmarks, "Add")
+    assert not window.landmark_table.isHidden()
+    window.undo_stack.undo()
+    assert window.landmark_table.isHidden()
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_args, **_kwargs: ("Slide", True))
+    window.image_table.selectAll()
+    window.group_btn.click()
+    assert window.pair_table.isHidden() and window.pair_bar.isHidden()
+    assert "same group" in window.pair_message.text()
+
+
+def test_pair_picker_switches_results_in_every_tab(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    window.show()
+    source = make_validation_session(tmp_path)
+    assert window.pair_bar.isHidden()
+    [other] = _copies(source.moving.path, "other")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, other)
+    combo = window.pair_combo
+    assert combo.count() == window.pair_table.rowCount() == 3 and combo.currentIndex() == 0
+    assert not window.previous_pair_btn.isEnabled() and window.next_pair_btn.isEnabled()
+    window._set_landmarks(source.landmarks[:1], "Add")
+    for index in (1, 2, 3):
+        window.tabs.setCurrentIndex(index)
+        assert window.tabs.widget(index).isAncestorOf(window.pair_bar)
+        qtbot.waitUntil(window.pair_bar.isVisible)
+    window.start_analysis_all()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    texts = [combo.itemText(index) for index in range(3)]
+    assert texts[0] == "moving.ome.tiff -> fixed.ome.tiff (analyzed)"
+    analyzed = [text.endswith("(analyzed)") for text in texts]
+    assert analyzed == [pair == "Yes" for pair in _column(window, 4)]
+    first = window.analysis
+    window.next_pair_btn.click()
+    assert combo.currentIndex() == 1 and window._pair_id == combo.currentData()
+    assert window.pair_table.currentRow() == 1 and window.previous_pair_btn.isEnabled()
+    assert window.tabs.currentIndex() == 3 and window.analysis is not first
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    second = window.analysis
+    assert second is not None and second is not first
+    window.result_mode.setCurrentIndex(window.result_mode.findData("overlap"))
+    combo.setCurrentIndex(0)
+    assert window.analysis is first
+    window.result_mode.setCurrentIndex(window.result_mode.findData("validation_errors"))
+    # The preferred image returns after a pair that does not offer it.
+    combo.setCurrentIndex(1)
+    assert window.analysis is second and window.result_mode.currentData() == "overlap"
+    combo.setCurrentIndex(0)
+    assert window.result_mode.currentData() == "validation_errors"
+    assert "Validation error (um)" in window.result_view.viewer.layers
+
+
+def test_analyze_all_opens_a_measured_pair_when_the_selected_one_was_skipped(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [other] = _copies(source.fixed.path, "other")
+    window.open_path(source.candidates[0].path)
+    _load_images(window, monkeypatch, other)
+    registered = window._pair_id
+    window.pair_combo.setCurrentIndex(window.pair_combo.count() - 1)
+    assert window._pair_id != registered
+    window.start_analysis_all()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window._pair_id == registered and window.analysis is not None
+    assert window.pair_combo.currentData() == registered and window.view_stack.currentIndex() == 1
 
 
 def test_validation_fonts_are_consistent_and_follow_theme_changes(
@@ -1243,6 +1458,27 @@ def test_validation_help_uses_readable_rich_text_sections(qapp: QApplication) ->
         assert document.blockCount() >= 3
         assert "<b>" in message and "<p>" in message
         assert "<br>" not in document.toPlainText() and "  " not in document.toPlainText()
+
+
+def test_report_leaves_out_an_unused_first_pair(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [third] = _copies(source.moving.path, "third")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, third)
+    window.pair_table.selectRow(1)
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    exported = []
+    monkeypatch.setattr(
+        "image2image.qt.dialog_validate.export_validation_study_report",
+        lambda analysis, *_args, **_kwargs: exported.append(analysis),
+    )
+    monkeypatch.setattr("image2image.qt.dialog_validate.QFileDialog.getExistingDirectory", lambda *_args: str(tmp_path))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("report", True))
+    window.choose_export()
+    assert [pair.pair_id for pair in exported[0].pairs] == [window._pair_id]
 
 
 @pytest.mark.parametrize("include_paths", [False, True])
@@ -1598,8 +1834,18 @@ def test_localization_direction_and_grid_controls(
 ) -> None:
     window = validation_window
     session = make_validation_session(tmp_path)
+    session.landmarks = [
+        ValidationLandmark(
+            id=f"point-{index}",
+            fixed=(x, y),
+            moving=(x + dx, y + 2),
+            repeats=[LandmarkRepeat(fixed=(x + 0.5, y - 0.5), moving=(x + dx - 0.5, y + 2.5))],
+        )
+        for index, (x, y, dx) in enumerate(((20, 24, 3), (30, 35, 2), (45, 20, 4)))
+    ]
     window.open_path(save_validation_session(tmp_path / "session", session))
     window.max_grid.setValue(8.0)
+    window.auto_residual_map.setChecked(True)
     assert all(pair.session.max_pixels == 8_000_000 for pair in window.study.pairs)
     assert "GB peak memory" in window.grid_label.text()
     window.matcher_jitter.setValue(2)
@@ -1610,7 +1856,9 @@ def test_localization_direction_and_grid_controls(
     statistics = [window.localization_table.item(row, 0).text() for row in range(window.localization_table.rowCount())]
     assert "Corrected RMS (um)" in statistics
     assert window.error_table.horizontalHeaderItem(5).text() == "Click noise (um)"
+    assert {"Localization", "Direction bias"} <= set(_result_tabs(window))
+    assert window.localization_table.isColumnHidden(2) and not window.localization_table.isColumnHidden(1)
+    assert window.direction_source.findData("independent") == 0 and window.direction_source.findData("automatic") < 0
     for index in range(window.direction_source.count()):
         window.direction_source.setCurrentIndex(index)
-    window.result_mode.setCurrentIndex(window.result_mode.findText("Residual direction map"))
-    assert window.result_detail.text()
+        assert len(window.direction_view.figure.figure.axes) == 2

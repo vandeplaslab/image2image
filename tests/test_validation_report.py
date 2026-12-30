@@ -79,6 +79,22 @@ def test_exported_study_opens_when_images_share_a_filename(tmp_path: Path) -> No
     assert "private-" not in exported.read_text()
 
 
+def test_report_omits_directories_of_windows_images(tmp_path: Path) -> None:
+    session = make_validation_session(tmp_path)
+    session.candidates = []
+    for role in ("fixed", "moving"):
+        getattr(session, role).path = f"C:\\private folder\\{role}.tif"
+    session.moving.reader_kws = {"scene_index": 1}
+    study = ValidationStudy(pairs=[ValidationPair(session=session)])
+    outcome = PairAnalysis(study.pairs[0].id, study.pairs[0].name, error="Image missing")
+    report = export_validation_study_report(StudyAnalysis(study, [outcome]), tmp_path / "report", include_paths=False)
+    [record] = json.loads((report.parent / "results.json").read_text())["pairs"]
+    assert record["fixed_image"] == "fixed.tif" and record["moving_image"] == "moving.tif [scene 1]"
+    for path in report.parent.rglob("*"):
+        if path.suffix in (".json", ".csv", ".html"):
+            assert "private folder" not in path.read_text(), path.name
+
+
 def test_study_report_privacy_and_pair_statuses(tmp_path: Path) -> None:
     session = make_validation_session(tmp_path)
     analysis = analyze_validation_session(session, tmp_path / "maps")

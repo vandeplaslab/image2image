@@ -22,6 +22,7 @@ from qtpy.QtGui import QCloseEvent, QDropEvent, QImage, QKeySequence, QPixmap, Q
 from qtpy.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QBoxLayout,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -142,6 +143,7 @@ RESULT_MODES = {
     "residual_direction": "Residual direction map",
     "automatic_landmarks": "Automatic landmarks",
 }
+DEFORMATION_MODES = ("area_change", "signed_jacobian", "nonpositive_jacobian")
 
 
 class LandmarkCommand(QUndoCommand):
@@ -204,6 +206,10 @@ class ImageValidationWindow(Window):
         self._display_states: dict[tuple, dict[str, Any]] = {}
         self._camera_states: dict[str, list[tuple[Any, float]]] = {}
         self._selected_candidates: dict[str, str] = {}
+        # Preferred choices, kept while a pair or registration does not offer them.
+        self._result_mode = "overlap"
+        self._direction_source = "independent"
+        self._fit_result_view = False
         self._generation = 0
         self._updating = False
         self._syncing = False
@@ -340,6 +346,32 @@ class ImageValidationWindow(Window):
         table.horizontalHeader().setStretchLastSection(False)
         for column in columns:
             table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+
+    def _add_table(self, layout: QBoxLayout, table: QTableWidget, empty: str, stretch: int = 0) -> QLabel:
+        """Add a table that gives its place to a message, which is returned, while it has no rows."""
+        label = self._message_label(table.parentWidget(), empty)
+        label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        layout.addWidget(table, stretch)
+        layout.addWidget(label, stretch)
+
+        def update(*_args: Any) -> None:
+            table.setVisible(table.rowCount() > 0)
+            label.setVisible(table.rowCount() == 0)
+
+        table.model().rowsInserted.connect(update)
+        table.model().rowsRemoved.connect(update)
+        update()
+        return label
+
+    @staticmethod
+    def _set_choices(combo: QComboBox, choices: dict[str, str], selected: str) -> None:
+        """Offer choices by key and show the selected one, or the first when it is not offered."""
+        with hp.qt_signals_blocked(combo):
+            if [combo.itemData(index) for index in range(combo.count())] != list(choices):
+                combo.clear()
+                for key, text in choices.items():
+                    combo.addItem(text, key)
+            combo.setCurrentIndex(max(combo.findData(selected), 0))
 
     @staticmethod
     def _set_message(label: QLabel, text: str, title: str = "") -> None:
@@ -487,6 +519,7 @@ class ImageValidationWindow(Window):
         self.setMenuBar(menubar)
         self.tabs.currentChanged.connect(self._tab_changed)
         self._make_shortcuts()
+        self._update_result_visibility()
         self._apply_fonts()
         self._refresh_inputs()
 
@@ -574,7 +607,7 @@ class ImageValidationWindow(Window):
         self.image_table.setMinimumHeight(130)
         self._fit_names(self.image_table, 0)
         self.image_table.itemSelectionChanged.connect(self._update_actions)
-        layout.addWidget(self.image_table, 1)
+        self._add_table(layout, self.image_table, "No images yet. Load images, or drop them here.", 1)
         self.image_combos: list[QComboBox] = []
         self.image_labels: list[QLabel] = []
         self.channels: list[QComboBox] = []
@@ -618,7 +651,7 @@ class ImageValidationWindow(Window):
         self.pair_table.setMinimumHeight(180)
         self._fit_names(self.pair_table, 0, 1)
         self.pair_table.itemSelectionChanged.connect(self._pair_row_selected)
-        layout.addWidget(self.pair_table, 2)
+        self.pair_message = self._add_table(layout, self.pair_table, "No image pairs yet.", 2)
         self.registration_combo = hp.make_combobox(
             widget, tooltip="Registration of the selected pair.", func_index=self._registration_selected
         )
@@ -763,7 +796,11 @@ class ImageValidationWindow(Window):
         self.landmark_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.landmark_table.itemChanged.connect(self._landmark_edited)
         self.landmark_table.itemSelectionChanged.connect(self.focus_landmark)
-        layout.addWidget(self.landmark_table)
+        self._add_table(
+            layout,
+            self.landmark_table,
+            "No landmarks yet. Add them with the tools above, import a CSV, or detect them automatically.",
+        )
 
         layout.addWidget(hp.make_label(widget, self.session.independence_note, wrap=True))
 
@@ -849,7 +886,11 @@ class ImageValidationWindow(Window):
 
         self.mask_table = self._table(widget, ["Region", "Fixed label", "Moving label"])
         self.mask_table.itemChanged.connect(self._mask_edited)
-        layout.addWidget(self.mask_table)
+        self._add_table(
+            layout,
+            self.mask_table,
+            "No label pairs yet. Load both masks to pair their matching labels, or use Add label pair.",
+        )
         layout.addLayout(
             hp.make_h_layout(
                 hp.make_btn(widget, "Add label pair", func=self.add_mask_pair),
@@ -859,8 +900,47 @@ class ImageValidationWindow(Window):
         )
         return widget
 
+    def _make_pair_bar(self, parent: QWidget) -> QWidget:
+        """Make the pair picker shared by every tab except Inputs, which lists the pairs in full."""
+        bar = QWidget(parent)
+        self.pair_combo = hp.make_combobox(
+            bar, tooltip="Image pair shown in this tab, as moving -> fixed.", func_index=self._pair_chosen
+        )
+        self.pair_combo.setPlaceholderText("Choose an image pair")
+        self.pair_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.previous_pair_btn = hp.make_qta_btn(
+            bar,
+            "chevron_left",
+            tooltip="Previous image pair",
+            size_preset="small",
+            func=lambda: self.pair_combo.setCurrentIndex(self.pair_combo.currentIndex() - 1),
+        )
+        self.next_pair_btn = hp.make_qta_btn(
+            bar,
+            "chevron_right",
+            tooltip="Next image pair",
+            size_preset="small",
+            func=lambda: self.pair_combo.setCurrentIndex(self.pair_combo.currentIndex() + 1),
+        )
+        hp.make_h_layout(
+            hp.make_label(bar, "Image pair"),
+            self.pair_combo,
+            self.previous_pair_btn,
+            self.next_pair_btn,
+            parent=bar,
+            stretch_id=(1,),
+            spacing=2,
+            margin=2,
+        )
+        return bar
+
     def _make_results(self) -> QWidget:
-        widget = QWidget(self)
+        page = QWidget(self)
+        page_layout = hp.make_v_layout(parent=page)
+        self.pair_bar = self._make_pair_bar(page)  # Moves to the open tab, see _tab_changed.
+        page_layout.addWidget(self.pair_bar)
+        widget, scroll = hp.make_scroll_area(page, horizontal=Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        page_layout.addWidget(scroll, 1)
         layout = hp.make_v_layout(parent=widget)
 
         layout.addWidget(hp.make_h_line_with_text("Analysis settings"))
@@ -947,9 +1027,9 @@ class ImageValidationWindow(Window):
         self.cancel_btn = hp.make_btn(widget, "Cancel", func=self.cancel_analysis, disabled=True)
         layout.addLayout(hp.make_h_layout(self.run_btn, self.run_all_btn, self.cancel_btn, spacing=1, margin=1))
 
-        sep = hp.make_h_line_with_text("Independent landmark accuracy (um, moving frame)")
-        sep.setHelpText(constants.LANDMARK_HELP)
-        layout.addWidget(sep)
+        self.summary_title = hp.make_h_line_with_text("Independent landmark accuracy (um, moving frame)")
+        self.summary_title.setHelpText(constants.LANDMARK_HELP)
+        layout.addWidget(self.summary_title)
         self.summary_table = self._table(
             widget,
             [
@@ -966,12 +1046,14 @@ class ImageValidationWindow(Window):
             False,
         )
         self.summary_table.setMaximumHeight(220)
+        self.summary_table.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
+        self.summary_table.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         layout.addWidget(self.summary_table)
         self.result_candidate = hp.make_combobox(widget, func_index=self.show_result)
         self.summary_table.itemSelectionChanged.connect(
             lambda: self.result_candidate.setCurrentIndex(self.summary_table.currentRow())
         )
-        self.result_mode = hp.make_combobox(widget, list(RESULT_MODES.values()), func_index=self._diagnostic_changed)
+        self.result_mode = hp.make_combobox(widget, func_index=self._diagnostic_changed)
         self.diagnostic_help = hp.make_help_label(widget, constants.DIAGNOSTIC_HELP["overlap"])
         layout.addWidget(self.result_candidate)
         layout.addLayout(hp.make_h_layout(self.result_mode, self.diagnostic_help, stretch_id=0))
@@ -992,7 +1074,8 @@ class ImageValidationWindow(Window):
             ],
             False,
         )
-        details = QTabWidget(widget)
+        self.result_details = details = QTabWidget(widget)
+        details.setMinimumHeight(240)
         details.addTab(self._measurement_panel(widget, self.error_table, constants.LANDMARK_HELP), "Landmark residuals")
         self.fitting_table = self._table(widget, ["Statistic", "Value"], False)
         details.addTab(
@@ -1023,26 +1106,27 @@ class ImageValidationWindow(Window):
             "Localization",
         )
         layout.addWidget(details, 1)
-        layout.addWidget(hp.make_h_line_with_text("Export"))
-        self.export_btn = hp.make_btn(widget, "Export report...", func=self.choose_export, disabled=True)
+        self.missing_label = self._message_label(widget, "")
+        layout.addWidget(self.missing_label)
+        layout.addStretch()  # Keeps the controls together while there are no results.
+        page_layout.addWidget(hp.make_h_line_with_text("Export"))
+        self.export_btn = hp.make_btn(page, "Export report...", func=self.choose_export, disabled=True)
         self.report_include_paths = hp.make_checkbox(
-            widget,
+            page,
             "Include source directory paths in reports",
             value=False,
             tooltip="Enable to retain full source paths. Otherwise HTML, PDF, JSON, CSV and figure labels retain "
             "filenames only. The exported study copy will need its source files located again.",
         )
-        layout.addWidget(self.report_include_paths)
-        layout.addWidget(self.export_btn)
-        return widget
+        page_layout.addWidget(self.report_include_paths)
+        page_layout.addWidget(self.export_btn)
+        return page
 
     def _make_direction_panel(self, parent: QWidget) -> QWidget:
         """Residual target plot and rose diagram for one evidence source of the selected candidate."""
         panel = QWidget(parent)
-        self.direction_source = hp.make_combobox(
-            panel, list(DIRECTION_SOURCES.values()), func_index=self._show_direction
-        )
-        self.direction_label = self._message_label(panel, "Analyze to see directional bias.")
+        self.direction_source = hp.make_combobox(panel, func_index=self._direction_source_changed)
+        self.direction_label = self._message_label(panel, "")
         self.direction_view = ViewMplLine(panel, x_label="", y_label="", facecolor="white", figsize=(8, 4))
         self.direction_view.widget.setMinimumHeight(260)
         layout = hp.make_v_layout(parent=panel, spacing=2, margin=0)
@@ -1055,23 +1139,23 @@ class ImageValidationWindow(Window):
         layout.addWidget(self.direction_view.widget, 1)
         return panel
 
-    def _show_direction(self, _index: int = 0) -> None:
+    def _direction_source_changed(self, _index: int = 0) -> None:
+        self._direction_source = self.direction_source.currentData()
+        self._show_direction()
+
+    def _show_direction(self) -> None:
         """Draw the directional summary of the selected candidate and evidence source."""
         self.direction_view.figure.clear()
-        if self.analysis is None or self.result_candidate.currentIndex() < 0:
-            self._set_message(self.direction_label, "Analyze to see directional bias.")
+        source = self.direction_source.currentData()
+        if self.analysis is None or source is None:
             return
         result = self.analysis.candidates[self.result_candidate.currentIndex()]
-        source = list(DIRECTION_SOURCES)[self.direction_source.currentIndex()]
-        stats = result.direction.get(source, {})
+        stats = result.direction[source]
         arrays = None
         if source == "shift_tiles" and result.map_path is not None:
             with np.load(result.map_path) as stored:
                 arrays = {key: stored[key] for key in ("shift_valid", "shift_x_um", "shift_y_um") if key in stored}
         self._set_message(self.direction_label, direction_text(stats), DIRECTION_SOURCES[source])
-        if stats.get("verdict", "unavailable") == "unavailable":
-            self.direction_view.figure.repaint()
-            return
         figure = self.direction_view.figure.figure
         target = figure.add_subplot(1, 2, 1)
         rose = figure.add_subplot(1, 2, 2, projection="polar")
@@ -1094,8 +1178,8 @@ class ImageValidationWindow(Window):
         )
         return panel
 
-    def _diagnostic_changed(self, index: int) -> None:
-        self.diagnostic_help.setToolTip(constants.DIAGNOSTIC_HELP[list(RESULT_MODES)[index]])
+    def _diagnostic_changed(self, _index: int = 0) -> None:
+        self._result_mode = self.result_mode.currentData()
         self.show_result()
 
     @property
@@ -1121,10 +1205,38 @@ class ImageValidationWindow(Window):
         self.validation_summary.clear()
         with hp.qt_signals_blocked(self.result_candidate):
             self.result_candidate.clear()
+        self._set_choices(self.direction_source, {}, "")
         self._show_direction()
         self._set_message(self.result_detail, message)
+        self._update_result_visibility()
         self.export_btn.setEnabled(bool(self._results or self._failures))
         self._update_pair_progress()
+
+    def _update_result_visibility(self) -> None:
+        """Show result controls and the result viewer only with results, and the native images otherwise."""
+        available = self.analysis is not None
+        for widget in (
+            self.summary_title,
+            self.summary_table,
+            self.result_candidate,
+            self.result_mode,
+            self.diagnostic_help,
+            self.result_details,
+            self.missing_label,
+        ):
+            widget.setVisible(available)
+        self._update_view_stack()
+
+    def _update_view_stack(self) -> None:
+        shown = self.analysis is not None and self.tabs.currentIndex() == 3
+        self.view_stack.setCurrentIndex(int(shown))
+        if shown and self._fit_result_view:
+            self._fit_result_view = False
+            QTimer.singleShot(0, self._reset_result_view)  # The viewer has its size only once it is shown.
+
+    def _reset_result_view(self) -> None:
+        if not self._closing:
+            self.result_view.viewer.reset_view()
 
     def _drop_result(self, pair_id: str) -> None:
         self._results.pop(pair_id, None)
@@ -1142,14 +1254,17 @@ class ImageValidationWindow(Window):
         self._failures.clear()
         self._clear_result_widgets("Analyze to see results.")
 
-    def invalidate(self) -> None:
-        """Cancel obsolete work and prevent stale measurements from being shown or exported."""
+    def invalidate(self, pair_id: str | None = None) -> None:
+        """Cancel obsolete work and prevent stale measurements of a pair, by default the selected one, from being used."""
         if self._updating:
             return
         self._generation += 1
         self._cancel.set()
         self._dirty = True
-        self._drop_result(self._pair_id)
+        self._drop_result(pair_id or self._pair_id)
+        if pair_id not in (None, self._pair_id):
+            self._update_pair_progress()
+            return
         self._clear_result_widgets("Inputs changed. Use Analyze pair or Analyze all to update results.")
 
     def _pair_status(self, pair: ValidationPair | None = None) -> PairStatus:
@@ -1203,12 +1318,16 @@ class ImageValidationWindow(Window):
         self._restore_pair(pair.id, previous)
 
     def _pair_row_selected(self) -> None:
-        if self._updating:
-            return
         rows = self.pair_table.selectionModel().selectedRows()
         if rows:
-            pair_id = self.pair_table.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
-            self._select_pair(next(i for i, pair in enumerate(self.study.pairs) if pair.id == pair_id))
+            self._pair_chosen(rows[0].row())
+
+    def _pair_chosen(self, row: int) -> None:
+        """Select a pair by its row, which the pair list and the pair picker share."""
+        if self._updating or row < 0:
+            return
+        pair_id = self.pair_table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        self._select_pair(next(i for i, pair in enumerate(self.study.pairs) if pair.id == pair_id))
 
     def _image_chosen(self, index: int, row: int) -> None:
         """Open the pair formed by an image chosen in the Fixed or Moving card."""
@@ -1583,6 +1702,20 @@ class ImageValidationWindow(Window):
                 self.pair_table.selectRow(row)
         if not any(pair.id == self._pair_id for pair, _status in rows):
             self.pair_table.clearSelection()
+        self._set_message(
+            self.pair_message,
+            "No image pairs yet. Load at least two images, or add a registration with its images."
+            if len(self.study.images) < 2
+            else "No image pairs. All images are in the same group. Change the group of one to pair it with the others.",
+        )
+        with hp.qt_signals_blocked(self.pair_combo):
+            self.pair_combo.clear()
+            for pair, _status in rows:
+                self.pair_combo.addItem("", pair.id)
+            self.pair_combo.setCurrentIndex(self.pair_combo.findData(self._pair_id))
+        self.pair_bar.setVisible(bool(rows))
+        self.previous_pair_btn.setEnabled(self.pair_combo.currentIndex() > 0)
+        self.next_pair_btn.setEnabled(self.pair_combo.currentIndex() < len(rows) - 1)
         self._update_pair_progress()
 
     def _update_pair_progress(self) -> None:
@@ -1595,6 +1728,12 @@ class ImageValidationWindow(Window):
             outcome = "Yes" if pair.id in self._results else "Failed" if pair.id in self._failures else ""
             self.pair_table.item(row, 3).setText(str(len(pair.session.landmarks) or ""))
             self.pair_table.item(row, 4).setText(outcome)
+            state = {"Yes": "analyzed", "Failed": "failed"}.get(outcome, "not analyzed")
+            if not outcome and self._pair_status(pair) == "unregistered":
+                state = "no registration"
+            name = self._pair_label(pair)
+            self.pair_combo.setItemText(row, f"{name} ({state})")
+            self.pair_combo.setItemData(row, name, Qt.ItemDataRole.ToolTipRole)
 
     def _update_actions(self) -> None:
         """Enable study-changing actions that apply to the selection and are safe while no analysis runs."""
@@ -2044,13 +2183,9 @@ class ImageValidationWindow(Window):
         if pair is None:
             return
         pair.session.landmarks = [point.model_copy() for point in landmarks]
+        self.invalidate(pair_id)
         if pair_id == self._pair_id:
-            self.invalidate()
             self._refresh_landmarks(sync_layers)
-        else:
-            self._dirty = True
-            self._drop_result(pair_id)
-            self._update_pair_progress()
 
     def _live_errors(self) -> dict[str, dict[str, Any]]:
         """Measure landmark residuals with the cached registration, without dense maps."""
@@ -2737,15 +2872,24 @@ class ImageValidationWindow(Window):
             for pair, role in others:
                 setattr(pair.session, "fixed_mask" if role == 0 else "moving_mask", mask.model_copy(deep=True))
                 self._drop_result(pair.id)
-        if self.session.fixed_mask and self.session.moving_mask:
-            labels = []
-            for image in (self.session.fixed_mask, self.session.moving_mask):
-                grid = analysis_grid(ValidationSession(fixed=image, max_pixels=250_000))
-                pixels, _ = sample_image(image, grid, labels=True)
-                labels.append({int(v) for v in np.unique(pixels) if v > 0})
-            self.session.mask_pairs = [
-                MaskCorrespondence(name=str(v), fixed_label=v, moving_label=v) for v in sorted(labels[0] & labels[1])
-            ]
+        else:
+            others = []
+
+        def sampled_labels(image: ValidationImage) -> set[int]:
+            if not Path(image.path).exists():
+                return set()  # Analysis reports the missing file.
+            grid = analysis_grid(ValidationSession(fixed=image, max_pixels=250_000))
+            pixels, _ = sample_image(image, grid, labels=True)
+            return {int(v) for v in np.unique(pixels) if v > 0}
+
+        labels = sampled_labels(mask)
+        for session, role in ((self.session, index), *((pair.session, role) for pair, role in others)):
+            other = session.moving_mask if role == 0 else session.fixed_mask
+            if other is not None:
+                session.mask_pairs = [
+                    MaskCorrespondence(name=str(v), fixed_label=v, moving_label=v)
+                    for v in sorted(labels & sampled_labels(other))
+                ]
         self._refresh_inputs()
         self._load_mask_overlays()
         self._set_status(
@@ -2904,7 +3048,12 @@ class ImageValidationWindow(Window):
                 self._directories[pair.pair_id] = directory
             else:
                 self._failures[pair.pair_id] = pair.error
-        self._display_analysis()
+        measured = [pair.pair_id for pair in result.pairs if pair.analysis is not None]
+        if measured and self._pair_id not in {*self._results, *self._failures}:
+            # The selected pair was skipped, so open one that has something to show.
+            self._show_pair(next(i for i, pair in enumerate(self.study.pairs) if pair.id == measured[0]))
+        else:
+            self._display_analysis()
         self.tabs.setCurrentIndex(3)
         failures = sum(bool(pair.error) for pair in result.pairs)
         self._set_status(
@@ -2919,13 +3068,16 @@ class ImageValidationWindow(Window):
         self._result_directory = self._directories.get(self._pair_id)
         if self.analysis is None:
             return
+        self._fit_result_view = True
+        self._update_result_visibility()
         rows = comparison_rows(self.analysis)
-        self.summary_table.setRowCount(len(rows))
-        for row, values in enumerate(rows):
-            for col, value in enumerate(
+        eligible = any(values["validation_eligible"] for values in rows)
+        self._fill_table(
+            self.summary_table,
+            [
                 (
                     values["candidate"],
-                    f"{values['validation_count']}/{values['validation_eligible']}",
+                    f"{values['validation_count']}/{values['validation_eligible']}" if eligible else None,
                     values["validation_mean_um"],
                     values["validation_median_um"],
                     values["validation_rms_um"],
@@ -2934,14 +3086,19 @@ class ImageValidationWindow(Window):
                     values["automatic_median_um"],
                     values["residual_map_median_um"],
                 )
-            ):
-                self.summary_table.setItem(row, col, QTableWidgetItem(self._format(value)))
+                for values in rows
+            ],
+        )
+        measured = any(not self.summary_table.isColumnHidden(col) for col in range(1, self.summary_table.columnCount()))
+        self.summary_title.setVisible(measured)
+        self.summary_table.setVisible(measured)
         with hp.qt_signals_blocked(self.result_candidate):
             self.result_candidate.clear()
             for candidate in self.analysis.candidates:
                 self.result_candidate.addItem(candidate.name, candidate.id)
             selected = self.result_candidate.findData(self._selected_candidates.get(self._pair_id))
             self.result_candidate.setCurrentIndex(max(selected, 0))
+        self.result_candidate.setVisible(len(self.analysis.candidates) > 1)
         self.show_result()
 
     def _analysis_error(self, generation: int, error: Exception, pair_id: str | None = None) -> None:
@@ -2983,7 +3140,9 @@ class ImageValidationWindow(Window):
         return "Unavailable" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
 
     def _tab_changed(self, index: int) -> None:
-        self.view_stack.setCurrentIndex(1 if index == 3 else 0)
+        if index:
+            self.tabs.widget(index).layout().insertWidget(0, self.pair_bar)
+        self._update_view_stack()
         if index != 1:
             self.pan_btn.setChecked(True)
         for view in self.views:
@@ -2998,35 +3157,22 @@ class ImageValidationWindow(Window):
     def _show_error_summary(self, result: CandidateAnalysis) -> None:
         evaluated = int(result.validation.get("count", 0))
         eligible = int(result.validation.get("eligible", 0))
-        independent = self._rows(result, automatic=False)
-        total = len(independent)
+        total = len(self._rows(result, automatic=False))
         counts = (
             f"{evaluated}/{eligible} eligible landmarks evaluated; {total} supplied, {total - eligible} excluded, "
             f"{eligible - evaluated} not evaluated."
         )
-        if evaluated:
-            statistics = "; ".join(
-                f"{label}: {self._format(result.validation.get(key))} um"
-                for key, label in (
-                    ("mean", "Mean"),
-                    ("median", "Median"),
-                    ("rms", "RMS"),
-                    ("p95", "P95"),
-                    ("maximum", "Max"),
-                )
+        statistics = "; ".join(
+            f"{label}: {self._format(result.validation.get(key))} um"
+            for key, label in (
+                ("mean", "Mean"),
+                ("median", "Median"),
+                ("rms", "RMS"),
+                ("p95", "P95"),
+                ("maximum", "Max"),
             )
-            self._set_message(self.validation_summary, counts + "\n" + statistics, "Measured positional errors")
-        else:
-            reasons = list(dict.fromkeys(point["excluded"] for point in independent if point["excluded"]))
-            reason = (
-                "Add independent landmark pairs in Landmarks."
-                if not independent
-                else " ".join(reasons) + " See Landmark residuals for each point."
-            )
-            self._set_message(
-                self.validation_summary, counts + "\n" + reason, "No independent validation errors to display"
-            )
-        self.error_labels.setEnabled(bool(evaluated))
+        )
+        self._set_message(self.validation_summary, counts + "\n" + statistics, "Measured positional errors")
         self.validation_legend.show()
 
     def _add_native_moving(self, viewer: Any) -> None:
@@ -3105,6 +3251,97 @@ class ImageValidationWindow(Window):
             or [1]
         )
 
+    def _missing_measurements(self, result: CandidateAnalysis) -> dict[str, str]:
+        """Return why each kind of measurement has no values; measured kinds are left out."""
+        missing = {}
+        if not result.validation.get("count"):
+            points = self._rows(result, automatic=False)
+            excluded = " ".join(dict.fromkeys(point["excluded"] for point in points if point["excluded"]))
+            missing["Landmark accuracy"] = (
+                "add held-out landmark pairs in Landmarks."
+                if not points
+                else f"all landmarks are excluded. {excluded}"
+                if not result.validation.get("eligible")
+                else "the transform could not evaluate the eligible landmarks."
+            )
+        if not result.fitting.get("count"):
+            missing["Fitting residuals"] = result.fitting.get("reason") or "no fitting landmarks are stored."
+        if not result.masks:
+            missing["Region overlap"] = result.mask_reason or "load both masks and pair their labels."
+        # An identity mapping has no deformation to describe.
+        if self._is_aligned(result) or not result.deformation.get("valid_count"):
+            missing["Deformation"] = "the registration has no valid samples inside the moving image."
+        if not result.residual_map.get("valid_tiles"):
+            missing["Residual shift map"] = (
+                result.residual_map.get("reason") or "no reliable tiles were found."
+                if self.analysis.session.auto_residual_map
+                else "tick Residual shift map and analyze again."
+            )
+        if not result.automatic.get("count"):
+            missing["Automatic landmarks"] = (
+                result.automatic.get("reason") or "none could be measured."
+                if result.automatic
+                else "use Detect landmarks in Landmarks."
+            )
+        if not self._direction_choices(result):
+            missing["Direction bias"] = "at least 3 residuals are needed."
+        manual, matcher = (result.localization.get(key) or {} for key in ("manual", "matcher"))
+        if not any(summary.get(key) for summary in (manual, matcher) for key in ("sigma_fixed_xy", "sigma_moving_xy")):
+            missing["Localization"] = (
+                matcher.get("reason") or "re-click landmarks or calibrate clicking in Landmarks, or set Matcher jitter."
+            )
+        return missing
+
+    def _is_aligned(self, result: CandidateAnalysis) -> bool:
+        """Return whether images were compared directly, with a stored or an implied identity mapping."""
+        kinds = {candidate.id: candidate.kind for candidate in self.analysis.session.candidates}
+        return kinds.get(result.id, "aligned") == "aligned"
+
+    @staticmethod
+    def _direction_choices(result: CandidateAnalysis) -> dict[str, str]:
+        """Evidence sources with enough residuals for a directional summary."""
+        return {
+            key: text
+            for key, text in DIRECTION_SOURCES.items()
+            if result.direction.get(key, {}).get("verdict", "unavailable") != "unavailable"
+        }
+
+    def _show_available(self, result: CandidateAnalysis) -> None:
+        """Offer only the images, plots and tables that have values, and explain the others in one message."""
+        missing = self._missing_measurements(result)
+        unavailable = {
+            "validation_errors": "Landmark accuracy" in missing,
+            "mask_disagreement": "Region overlap" in missing,
+            **dict.fromkeys(DEFORMATION_MODES, "Deformation" in missing),
+            "residual_shift": "Residual shift map" in missing,
+            "residual_direction": "Residual shift map" in missing,
+            "automatic_landmarks": "Automatic landmarks" in missing,
+        }
+        if not result.deformation.get("nonpositive_fraction"):
+            unavailable["nonpositive_jacobian"] = True  # The map would be blank; the table reports the zero.
+        modes = {key: text for key, text in RESULT_MODES.items() if not unavailable.get(key)}
+        self._set_choices(self.result_mode, modes, self._result_mode)
+        self.diagnostic_help.setToolTip(constants.DIAGNOSTIC_HELP[self.result_mode.currentData()])
+        self._set_choices(self.direction_source, self._direction_choices(result), self._direction_source)
+        shown = (
+            bool(result.landmarks),
+            "Fitting residuals" not in missing,
+            "Region overlap" not in missing,
+            "Deformation" not in missing,
+            not {"Residual shift map", "Automatic landmarks"} <= set(missing),
+            "Direction bias" not in missing,
+            "Localization" not in missing,
+        )
+        for index, visible in enumerate(shown):
+            self.result_details.setTabVisible(index, visible)
+        self.result_details.setVisible(any(shown))
+        if self._is_aligned(result):
+            missing = {key: text for key, text in missing.items() if key not in ("Fitting residuals", "Deformation")}
+        self.missing_label.setVisible(bool(missing))
+        self._set_message(
+            self.missing_label, "\n".join(f"{name}: {reason}" for name, reason in missing.items()), "Not measured"
+        )
+
     def show_result(self, _index: int = 0) -> None:
         """Display calibrated diagnostics for the selected candidate without interpolating landmark errors."""
         if self.analysis is None or self.result_candidate.currentIndex() < 0:
@@ -3116,6 +3353,7 @@ class ImageValidationWindow(Window):
         with hp.qt_signals_blocked(self.summary_table):
             self.summary_table.selectRow(self.result_candidate.currentIndex())
         self._ensure_transform()
+        self._show_available(result)
         if result.map_path is None:
             return
         viewer = self.result_view.viewer
@@ -3124,7 +3362,7 @@ class ImageValidationWindow(Window):
         self.direction_legend.hide()
         grid = self.analysis.grid
         kwargs = {"scale": grid.spacing[::-1], "translate": grid.origin[::-1], "units": ("um", "um")}
-        mode = list(RESULT_MODES)[self.result_mode.currentIndex()]
+        mode = self.result_mode.currentData()
         with np.load(result.map_path) as arrays:
             legend = ""
             if mode == "overlap":
@@ -3136,33 +3374,27 @@ class ImageValidationWindow(Window):
                 self._show_error_summary(result)
                 self._add_native_moving(viewer)
                 points = [p for p in self._rows(result, automatic=False) if p["error_um"] is not None]
-                if points:
-                    maximum = self._shared_maximum(automatic=False)
-                    error_limit = self._add_point_errors(viewer, points, "Validation error (um)", maximum)
-                    legend = (
-                        f"Point color: positional error from 0 to {error_limit:.4g} um; "
-                        "the color range is shared by registration candidates for this pair. "
-                        "Cyan arrows: observed moving point to predicted position."
-                    )
-                    if maximum == 0:
-                        legend += " All measured errors are zero; the 0 to 1 um scale is for display."
-                else:
-                    legend = "No independent validation landmarks available."
+                maximum = self._shared_maximum(automatic=False)
+                error_limit = self._add_point_errors(viewer, points, "Validation error (um)", maximum)
+                legend = (
+                    f"Point color: positional error from 0 to {error_limit:.4g} um; "
+                    "the color range is shared by registration candidates for this pair. "
+                    "Cyan arrows: observed moving point to predicted position."
+                )
+                if maximum == 0:
+                    legend += " All measured errors are zero; the 0 to 1 um scale is for display."
             elif mode == "mask_disagreement":
-                if "fixed_mask" in arrays and self.analysis.session.mask_pairs:
-                    disagreement = np.zeros((*grid.shape, 3), dtype=np.float32)
-                    for pair in self.analysis.session.mask_pairs:
-                        a, b = arrays["fixed_mask"] == pair.fixed_label, arrays["moving_mask"] == pair.moving_label
-                        disagreement[a & b] = (0.3, 0.8, 0.3)
-                        disagreement[a & ~b] = (1, 0, 1)
-                        disagreement[b & ~a] = (0, 0.7, 1)
-                    viewer.add_image(disagreement, rgb=True, name="Mask correspondence", **kwargs)
-                    legend = "Green: agreement; magenta: fixed only; cyan: moving only.\n" + "\n".join(
-                        f"{p['name']}: Dice {self._format(p['dice'])}, IoU {self._format(p['iou'])}; {p['reason']}"
-                        for p in result.masks
-                    )
-                else:
-                    legend = result.mask_reason or "No corresponding mask labels available."
+                disagreement = np.zeros((*grid.shape, 3), dtype=np.float32)
+                for pair in self.analysis.session.mask_pairs:
+                    a, b = arrays["fixed_mask"] == pair.fixed_label, arrays["moving_mask"] == pair.moving_label
+                    disagreement[a & b] = (0.3, 0.8, 0.3)
+                    disagreement[a & ~b] = (1, 0, 1)
+                    disagreement[b & ~a] = (0, 0.7, 1)
+                viewer.add_image(disagreement, rgb=True, name="Mask correspondence", **kwargs)
+                legend = "Green: agreement; magenta: fixed only; cyan: moving only.\n" + "\n".join(
+                    f"{p['name']}: Dice {self._format(p['dice'])}, IoU {self._format(p['iou'])}; {p['reason']}"
+                    for p in result.masks
+                )
             elif mode == "residual_shift":
                 legend = self._show_residual_map(viewer, arrays, result, kwargs)
             elif mode == "residual_direction":
@@ -3170,19 +3402,14 @@ class ImageValidationWindow(Window):
             elif mode == "automatic_landmarks":
                 self._add_native_moving(viewer)
                 points = [p for p in self._rows(result, automatic=True) if p["error_um"] is not None]
-                if points:
-                    error_limit = self._add_point_errors(
-                        viewer, points, "Automatic error (um)", self._shared_maximum(automatic=True)
-                    )
-                    legend = (
-                        f"{len(points)} automatic landmarks; point color 0 to {error_limit:.4g} um. Moving frame. "
-                        f"{result.automatic.get('outliers', 0)} unticked outliers are not shown. "
-                        "Image-similarity evidence, reported separately from manual and assisted landmarks."
-                    )
-                elif not result.automatic:
-                    legend = "No automatic landmarks. Use Detect landmarks in the Landmarks tab."
-                else:
-                    legend = result.automatic.get("reason") or "No automatic landmarks were measured."
+                error_limit = self._add_point_errors(
+                    viewer, points, "Automatic error (um)", self._shared_maximum(automatic=True)
+                )
+                legend = (
+                    f"{len(points)} automatic landmarks; point color 0 to {error_limit:.4g} um. Moving frame. "
+                    f"{result.automatic.get('outliers', 0)} unticked outliers are not shown. "
+                    "Image-similarity evidence, reported separately from manual and assisted landmarks."
+                )
             else:
                 key = {
                     "area_change": "log2_area_ratio",
@@ -3219,26 +3446,18 @@ class ImageValidationWindow(Window):
                     "All maps include global affine scaling."
                 )
         viewer.reset_view()
-        if not self._rows(result, automatic=False):
-            evidence_note = "Independent accuracy unavailable: add held-out landmark pairs in Landmarks."
-        elif not result.validation.get("eligible"):
-            evidence_note = "Independent accuracy unavailable: all landmarks are excluded; see Landmark residuals."
-        elif not result.validation.get("count"):
-            evidence_note = "Independent accuracy unavailable: the transform could not evaluate eligible landmarks."
-        else:
-            evidence_note = (
-                f"Independent landmarks: {result.validation['count']}/{result.validation['eligible']} evaluated."
+        lines = [legend, result.deformation.get("reference", ""), f"Diagnostic grid spacing XY: {grid.spacing} um."]
+        if result.automatic.get("count"):
+            lines.insert(
+                0,
+                f"Automatic landmarks (reported separately): {result.automatic['count']}/{result.automatic['eligible']} "
+                "evaluated.",
             )
-        if result.automatic:
-            evidence_note += (
-                f" Automatic landmarks (reported separately): "
-                f"{result.automatic.get('count', 0)}/{result.automatic.get('eligible', 0)} evaluated."
+        if result.validation.get("count"):
+            lines.insert(
+                0, f"Independent landmarks: {result.validation['count']}/{result.validation['eligible']} evaluated."
             )
-        reference = result.deformation.get("reference", "")
-        self._set_message(
-            self.result_detail,
-            f"{evidence_note}\n{legend}\n{reference}\nDiagnostic grid spacing XY: {grid.spacing} um.",
-        )
+        self._set_message(self.result_detail, "\n".join(line for line in lines if line), RESULT_MODES[mode])
         self._fill_table(
             self.fitting_table,
             [
@@ -3272,18 +3491,6 @@ class ImageValidationWindow(Window):
                     row["reason"],
                 )
                 for row in result.masks
-            ]
-            or [
-                (
-                    "Unavailable",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "",
-                    result.mask_reason
-                    or "Load both segmentation masks and pair their labels in Region overlap (optional).",
-                )
             ],
         )
         self._fill_table(
@@ -3299,22 +3506,14 @@ class ImageValidationWindow(Window):
                 *[(f"Jacobian {key}", result.deformation[key]) for key in ("minimum", "median", "p95", "maximum")],
                 ("Map direction", "fixed to moving; includes global affine scaling"),
                 ("Area ratio direction", "moving to fixed; sampled deformation is not independent accuracy"),
-                ("Transform reference", reference),
+                ("Transform reference", result.deformation.get("reference", "")),
             ],
         )
         self._fill_automatic_table(result)
         self._fill_localization_table(result)
         self._show_direction()
-        self.error_table.setRowCount(len(result.landmarks))
-        for row, point in enumerate(result.landmarks):
-            keys = ("id", "source", "dx_um", "dy_um", "error_um", "fle_um", "within_noise", "excluded", "warning")
-            for col, key in enumerate(keys):
-                self.error_table.setItem(row, col, QTableWidgetItem(self._format(point.get(key, ""))))
-
-    def _residual_map_unavailable(self, result: CandidateAnalysis) -> str:
-        if not self.analysis.session.auto_residual_map:
-            return "Enable Residual shift map under Automatic evidence and analyze again."
-        return result.residual_map.get("reason") or "Residual shift map unavailable."
+        keys = ("id", "source", "dx_um", "dy_um", "error_um", "fle_um", "within_noise", "excluded", "warning")
+        self._fill_table(self.error_table, [tuple(point.get(key, "") for key in keys) for point in result.landmarks])
 
     @staticmethod
     def _tile_kwargs(arrays: Any) -> dict[str, Any]:
@@ -3326,8 +3525,6 @@ class ImageValidationWindow(Window):
 
     def _show_residual_direction(self, viewer: Any, arrays: Any, result: CandidateAnalysis, kwargs: dict) -> str:
         """Color reliable shift tiles by residual direction (hue) and magnitude (brightness)."""
-        if "shift_um" not in arrays:
-            return self._residual_map_unavailable(result)
         viewer.add_image(normalize_image(arrays["fixed_image"]), colormap="gray", name="Fixed", **kwargs)
         rgb, limit = direction_colors(arrays["shift_x_um"], arrays["shift_y_um"], arrays["shift_valid"])
         viewer.add_image(rgb, rgb=True, name="Residual direction", opacity=0.75, **self._tile_kwargs(arrays))
@@ -3344,8 +3541,6 @@ class ImageValidationWindow(Window):
         )
 
     def _show_residual_map(self, viewer: Any, arrays: Any, result: CandidateAnalysis, kwargs: dict) -> str:
-        if "shift_um" not in arrays:
-            return self._residual_map_unavailable(result)
         viewer.add_image(normalize_image(arrays["fixed_image"]), colormap="gray", name="Fixed", **kwargs)
         valid = arrays["shift_valid"]
         magnitude = np.nan_to_num(arrays["shift_um"]).astype(np.float32)
@@ -3387,43 +3582,41 @@ class ImageValidationWindow(Window):
 
     def _fill_automatic_table(self, result: CandidateAnalysis) -> None:
         shift, auto = result.residual_map, result.automatic
+        tiles, points = shift.get("valid_tiles"), auto.get("count")
         rows = [
-            (
-                "Status",
-                self._automatic_status(shift),
-                (auto.get("reason") or "Measured") if auto else "Not detected",
-            ),
-            ("Frame", shift.get("frame", ""), auto.get("frame", "")),
+            ("Status", tiles and (shift.get("reason") or "Measured"), points and (auto.get("reason") or "Measured")),
+            ("Frame", tiles and shift.get("frame", ""), points and auto.get("frame", "")),
             (
                 "Measurements",
-                f"{shift.get('valid_tiles', '')}/{shift.get('tiles', '')} tiles" if shift else "",
-                f"{auto.get('count', 0)}/{auto.get('eligible', 0)} eligible points "
-                f"({auto.get('outliers', 0)} unticked outliers)"
-                if auto
-                else "",
+                tiles and f"{tiles}/{shift.get('tiles', '')} tiles",
+                points
+                and f"{points}/{auto.get('eligible', 0)} eligible points ({auto.get('outliers', 0)} unticked outliers)",
             ),
         ]
         for key, label in (("mean", "Mean"), ("median", "Median"), ("rms", "RMS"), ("p95", "P95"), ("maximum", "Max")):
-            rows.append((f"{label} (um)", shift.get(key), auto.get(key)))
-        self._fill_table(self.automatic_table, rows)
+            rows.append((f"{label} (um)", tiles and shift.get(key), points and auto.get(key)))
+        self._fill_table(self.automatic_table, [tuple(value or None for value in row) for row in rows])
 
     def _fill_localization_table(self, result: CandidateAnalysis) -> None:
         """Show localization precision by source and the resulting registration error budget."""
-        rows = localization_rows(result.localization)
-        self._fill_table(
-            self.localization_table, [(row["statistic"], row["independent"], row["automatic"]) for row in rows]
-        )
-
-    def _automatic_status(self, summary: dict[str, Any]) -> str:
-        if not self.analysis.session.auto_residual_map:
-            return "Not requested"
-        return summary.get("reason") or "Measured"
+        rows = [
+            (
+                row["statistic"],
+                row["independent"] if result.validation.get("count") else None,
+                row["automatic"] if result.automatic.get("count") else None,
+            )
+            for row in localization_rows(result.localization)
+        ]
+        self._fill_table(self.localization_table, [row for row in rows if any(v not in (None, "") for v in row[1:])])
 
     def _fill_table(self, table: QTableWidget, rows: list[tuple[Any, ...]]) -> None:
+        """Fill a table and hide the columns that have no value in any row."""
         table.setRowCount(len(rows))
         for row, values in enumerate(rows):
             for column, value in enumerate(values):
                 table.setItem(row, column, QTableWidgetItem(self._format(value)))
+        for column in range(table.columnCount()):
+            table.setColumnHidden(column, all(values[column] in (None, "") for values in rows))
 
     def choose_export(self) -> None:
         """Write HTML, PDF and measurement exports using the selected path privacy option."""

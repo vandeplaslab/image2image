@@ -38,7 +38,8 @@ their settings. Valis, 3D images, and external transform formats are not support
 
    **Swap fixed and moving** also swaps landmarks and masks and clears the results of the pair. Registered pairs keep the
    direction of their registration. If a registration is added to a pair listed the other way round, that pair is turned
-   to match it. Choosing the images of an annotated or analyzed pair in reverse opens it in its existing direction.
+   to match it. Two images registered in both directions are listed once per direction, each with its own annotations and
+   results. Choosing the images of an annotated or analyzed pair in reverse opens it in its existing direction.
    Swapping ends running localization trials, keeping the completed ones, and discards a running landmark detection.
 3. Choose the image channels to display. Fixed and moving viewers are stacked vertically with resizable panels.
    RGB images offer **RGB**, **R**, **G**, and **B** display choices; new RGB imports start in full color.
@@ -81,7 +82,8 @@ landmark-2,310,170,307,174
 Select `px` for coordinates in each image's native pixel grid, or `um` for physical coordinates. X is the column axis,
 Y is the row axis, and pixel coordinate zero is the center of the first pixel. The table and views always use `um`.
 CSV export includes all coordinates and the names of both images. A file that names them in the opposite order can be
-imported with its fixed and moving coordinates exchanged. Exclusions and notes are retained in the session and full report.
+imported with its fixed and moving coordinates exchanged, and a file that names other images is rejected; remove both name
+columns to import it anyway. Exclusions and notes are retained in the session and full report.
 
 Validation evaluates the fixed-to-moving map `G` and reports `G(fixed) - moving` in the **moving physical frame**.
 For image-only comparisons, `G` is the identity mapping: residuals are the direct differences between the calibrated
@@ -149,10 +151,17 @@ These maps describe the registration deformation and do not by themselves establ
 
 **Analyze all**, at the top of **Analysis**, evaluates pairs sequentially in the background and records pair failures
 separately. It skips pairs without a registration, landmarks, or masks, and pairs whose status is **No registration**. Use **Cancel** beside it to stop a run. Editing evidence invalidates that
-pair's results; results for other pairs remain available. Switching pairs restores their annotations and results.
+pair's results; results for other pairs remain available. If the open pair was skipped, a measured pair is opened.
+
+Choose the pair to view with **Image pair**, at the top of **Landmarks**, **Region overlap (optional)** and **Analysis**, or
+step through the pairs with the arrows beside it. The list shows which pairs were analyzed, failed, or have no
+registration. Switching pairs restores their annotations and results.
 
 **Analysis** separates independent landmark accuracy, original fitting residuals, optional region overlap, and deformation
-statistics. Unavailable measurements explain the evidence needed. Registrations without validation landmarks can still
+statistics. Only images, plots, tables and columns with values are shown; **Not measured** lists the others with the
+evidence they need. The **Nonpositive Jacobian** map is offered only if such values exist. Pairs compared as already aligned
+have no fitting or deformation results. Before an analysis, the viewers keep showing the native images.
+Registrations without validation landmarks can still
 show fitting statistics and deformation; fitting residuals are not independent accuracy. Use the candidate and map
 selectors to inspect image overlap, point residuals, mask disagreements, signed Jacobians, and area change.
 Residual distances use the moving physical frame in `um`. No universal pass/fail threshold is applied.
