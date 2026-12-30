@@ -850,6 +850,21 @@ def landmark_errors(
     return rows, summary
 
 
+def add_fixed_residuals(transform: ValidationTransform, rows: list[dict[str, Any]]) -> None:
+    """Add each residual mapped to the fixed frame, so that it can be drawn on fixed-grid images.
+
+    The local Jacobian is inverted at the fixed point. Rows without a residual, or at a singular Jacobian, get ``None``.
+    """
+    for row in rows:
+        row["fixed_dx_um"] = row["fixed_dy_um"] = None
+        if row["error_um"] is None:
+            continue
+        jacobian = transform.jacobian_at(np.array([[row["fixed_x"], row["fixed_y"]]]))[0]
+        if np.isfinite(jacobian).all() and abs(np.linalg.det(jacobian)) > 1e-12:
+            dx, dy = np.linalg.solve(jacobian, (row["dx_um"], row["dy_um"]))
+            row["fixed_dx_um"], row["fixed_dy_um"] = float(dx), float(dy)
+
+
 def source_statistics(rows: list[dict[str, Any]], exclusions: dict[str, str], *, automatic: bool) -> dict[str, Any]:
     """Summarize independent (manual and assisted) or automatic landmark rows separately.
 
@@ -1243,6 +1258,7 @@ def _analyze_candidates(
         result = CandidateAnalysis(id=candidate.id, name=candidate.name, fingerprint=candidate.fingerprint)
         result.mask_reason = mask_reason
         result.landmarks, _ = landmark_errors(transform, session.landmarks, exclusions, warnings)
+        add_fixed_residuals(transform, result.landmarks)
         result.validation = source_statistics(result.landmarks, exclusions, automatic=False)
         result.automatic = source_statistics(result.landmarks, exclusions, automatic=True)
         matcher: dict[str, Any] = {}

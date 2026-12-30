@@ -3,18 +3,27 @@
 from __future__ import annotations
 
 import json
+import re
+from html import escape
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 from image2image.models.validation import PairAnalysis, StudyAnalysis, ValidationPair, ValidationStudy
-from image2image.utils.validation import analyze_validation_session, load_validation_study
+from image2image.utils.validation import (
+    ValidationTransform,
+    add_fixed_residuals,
+    analyze_validation_session,
+    load_validation_study,
+)
 from image2image.utils.validation_report import (
     _redact_paths,
     export_validation_report,
     export_validation_study_report,
 )
+from image2image.utils.validation_report_pdf import PAGE_HEIGHT, _Writer
 from test_validation import make_validation_session
 
 
@@ -32,12 +41,13 @@ def test_report_layout_pdf_and_privacy(tmp_path: Path, include_paths: bool) -> N
     original_name = analysis.candidates[0].name
     report = export_validation_report(analysis, tmp_path / "report", include_paths=include_paths)
     text = report.read_text()
-    assert "<h2>Comparison summary</h2>" in text
-    assert "<summary>Methods and interpretation</summary>" in text
-    assert "<summary>Inputs, calibration and analysis settings</summary>" in text
-    assert "<strong>Validation independence:</strong>" in text
+    for heading in ("What was measured", "Landmark error", "Deformation", "Inputs and settings", "Appendix: methods"):
+        assert f">{heading}</h" in text
+    assert "<summary>How this is measured</summary>" in text
+    assert "role='tab'" not in text
     assert "&lt;review&gt;" in text and "<review>" not in text
-    assert "<th scope='col'>RMS (um)</th>" in text
+    assert re.search(r"<th[^>]*>RMS</th>", text) and "Distances are in um" in text
+    assert "low coverage" not in text.lower()
     assert 'href="report.pdf"' in text
     assert "Dice = 2 * intersection" in text and "central differences" in text
     pdf = (report.parent / "report.pdf").read_bytes()
@@ -58,6 +68,88 @@ def test_report_layout_pdf_and_privacy(tmp_path: Path, include_paths: bool) -> N
     ):
         for key in original_maps.files:
             np.testing.assert_array_equal(exported[key], original_maps[key])
+
+
+def record_pdf_text(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, str]]:
+    """Collect the page number and text of everything written into PDF reports."""
+    written: list[tuple[int, str]] = []
+    original = _Writer.text
+
+    def text(self: _Writer, x: float, y: float, value: str, *args: Any, **kwargs: Any) -> None:
+        assert 0 <= y <= PAGE_HEIGHT
+        written.append((self.number, value))
+        original(self, x, y, value, *args, **kwargs)
+
+    monkeypatch.setattr(_Writer, "text", text)
+    return written
+
+
+def test_study_report_has_a_tab_per_pair_and_a_continuous_pdf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    session = make_validation_session(tmp_path)
+    analyses = [analyze_validation_session(session, tmp_path / f"maps-{index}") for index in range(2)]
+    pairs = [ValidationPair(session=session.model_copy(deep=True)) for _ in range(4)]
+    # Pairs may have different fixed images, and one image can be moving in several pairs.
+    images = [("first <b>", "fixed-1"), ("second", "fixed-2"), ("second", "fixed-1"), ("fourth", "fixed-2")]
+    for pair, (moving, fixed) in zip(pairs, images, strict=True):
+        pair.session.moving.path, pair.session.fixed.path = moving, fixed
+    for analysis, pair in zip(analyses, pairs, strict=False):
+        analysis.session = pair.session
+    outcomes = [
+        PairAnalysis(pairs[0].id, pairs[0].name, analyses[0]),
+        PairAnalysis(pairs[1].id, pairs[1].name, analyses[1]),
+        PairAnalysis(pairs[2].id, pairs[2].name, error="Image missing"),
+        PairAnalysis(pairs[3].id, pairs[3].name),
+    ]
+    written = record_pdf_text(monkeypatch)
+    report = export_validation_study_report(StudyAnalysis(ValidationStudy(pairs=pairs), outcomes), tmp_path / "report")
+    text = report.read_text()
+    panels = re.findall(r"role='tabpanel'[^>]*", text)
+    assert text.count("role='tab'") == len(panels) == 5
+    identifiers = re.findall(r"\bid=['\"]([^'\"]+)", text)
+    assert len(identifiers) == len(set(identifiers))
+    assert set(re.findall(r"aria-controls='([^']+)'", text)) <= set(identifiers)
+    assert "first &lt;b&gt;" in text and "first <b>" not in text
+    assert "Analysis failed: Image missing" in text and "Not analyzed" in text
+    assert "shared fixed" not in text
+    tabs = re.findall(r"role='tab' .*?</button>", text)
+    assert "second<small>on fixed-2</small>" in tabs[2] and "second<small>on fixed-1</small>" in tabs[3]
+    assert all(f">{escape(pair.name)}</h2>" in text for pair in pairs)
+
+    # The study PDF is written last: one document with every pair in order, then the methods.
+    study = written[max(index for index, item in enumerate(written) if item == (1, "Registration validation study")) :]
+    order = [*(pair.name for pair in pairs), "Appendix: methods"]
+    places = [next(i for i, (page, item) in enumerate(study) if page > 1 and item == name) for name in order]
+    assert places == sorted(places)
+    assert study[places[0]][0] < study[places[1]][0] < study[places[-1]][0]
+    assert [page for page, _ in study] == sorted(page for page, _ in study)
+
+
+def test_reports_list_every_landmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    analysis = analyze_validation_session(make_validation_session(tmp_path), tmp_path / "maps")
+    candidate = analysis.candidates[0]
+    row = next(row for row in candidate.landmarks if row["error_um"] is not None)
+    names = [f"many-{index}" for index in range(150)]
+    candidate.landmarks = [row | {"id": name} for name in names]
+    written = record_pdf_text(monkeypatch)
+    text = export_validation_report(analysis, tmp_path / "report").read_text()
+    pages = {item: page for page, item in written}
+    assert set(names) <= set(pages)
+    assert len({pages[name] for name in names}) > 1  # the table continues over several pages
+    assert all(f">{name}</td>" in text for name in names)
+
+
+def test_fixed_residuals_follow_the_registration() -> None:
+    angle = np.deg2rad(90)
+    matrix = np.eye(3)
+    matrix[:2, :2] = 2 * np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    rows: list[dict[str, Any]] = [
+        {"fixed_x": 10.0, "fixed_y": 5.0, "dx_um": 0.0, "dy_um": 4.0, "error_um": 4.0},
+        {"fixed_x": 10.0, "fixed_y": 5.0, "dx_um": None, "dy_um": None, "error_um": None},
+    ]
+    add_fixed_residuals(ValidationTransform("rotated", matrix=matrix), rows)
+    # A moving-frame residual along +Y is half as long and along +X before the 90 degree rotation and 2x scale.
+    assert (rows[0]["fixed_dx_um"], rows[0]["fixed_dy_um"]) == pytest.approx((2, 0), abs=1e-6)
+    assert rows[1]["fixed_dx_um"] is None and rows[1]["fixed_dy_um"] is None
 
 
 def test_exported_study_opens_when_images_share_a_filename(tmp_path: Path) -> None:
@@ -146,7 +238,7 @@ def test_pdf_failure_keeps_existing_empty_directory(tmp_path: Path, monkeypatch:
     def fail(*args: object, **kwargs: object) -> None:
         raise OSError("PDF unavailable")
 
-    monkeypatch.setattr("image2image.utils.validation_report._write_pdf_report", fail)
+    monkeypatch.setattr("image2image.utils.validation_report.write_pdf_report", fail)
     with pytest.raises(OSError, match="PDF unavailable"):
         export_validation_report(analysis, output)
     assert output.is_dir() and not list(output.iterdir())
