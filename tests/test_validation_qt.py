@@ -13,8 +13,8 @@ import tifffile
 from click.testing import CliRunner
 from pytestqt.qtbot import QtBot
 from qtpy.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
-from qtpy.QtGui import QDragEnterEvent, QDropEvent, QTextDocument
-from qtpy.QtWidgets import QApplication, QDialog, QInputDialog
+from qtpy.QtGui import QDragEnterEvent, QDropEvent, QTextDocument, QWheelEvent
+from qtpy.QtWidgets import QApplication, QDialog, QInputDialog, QWidget
 
 import image2image.constants as constants
 from image2image.cli import cli
@@ -22,12 +22,14 @@ from image2image.models.validation import (
     ImageGeometry,
     LandmarkRepeat,
     MaskCorrespondence,
+    ValidationDecoy,
     ValidationImage,
     ValidationLandmark,
     ValidationPair,
     ValidationSession,
     ValidationStudy,
 )
+from image2image.qt import dialog_validate
 from image2image.qt.dialog_validate import ImageValidationWindow
 from image2image.utils.validation import (
     analyze_validation_session,
@@ -108,6 +110,25 @@ def _with_masks(session: ValidationSession, tmp_path: Path) -> ValidationSession
 
 def _column(window: ImageValidationWindow, column: int) -> list[str]:
     return [window.pair_table.item(row, column).text() for row in range(window.pair_table.rowCount())]
+
+
+def _scroll_over(control: QWidget) -> None:
+    """Scroll down and up over a focused control, which must leave the wheel events to its page."""
+    control.setFocus()
+    for step in (-120, 120):
+        center = QPointF(control.rect().center())
+        event = QWheelEvent(
+            center,
+            control.mapToGlobal(center),
+            QPoint(),
+            QPoint(0, step),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        QApplication.sendEvent(control, event)
+        assert not event.isAccepted(), "Qt offers only unaccepted events to the scroll area."
 
 
 def test_drop_images_lists_every_pair(
@@ -1404,6 +1425,150 @@ def test_analyze_all_opens_a_measured_pair_when_the_selected_one_was_skipped(
     qtbot.waitUntil(lambda: not window._workers, timeout=30000)
     assert window._pair_id == registered and window.analysis is not None
     assert window.pair_combo.currentData() == registered and window.view_stack.currentIndex() == 1
+
+
+def test_scrolling_over_analysis_controls_keeps_settings_and_results(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    window.show()
+    source = make_validation_session(tmp_path)
+    [other] = _copies(source.moving.path, "other")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, other)
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    pair_id = window._pair_id
+    assert pair_id in window._results
+    controls = (window.downsample, window.max_grid, window.auto_tile, window.matcher_jitter)
+    combos = (window.pair_combo, window.result_candidate, window.result_mode, window.direction_source)
+    before = [box.value() for box in controls], [combo.currentIndex() for combo in combos]
+    for control in (*controls, *combos):
+        _scroll_over(control)
+    assert ([box.value() for box in controls], [combo.currentIndex() for combo in combos]) == before
+    assert window._pair_id == pair_id and pair_id in window._results
+
+
+def test_scrolling_over_input_choices_keeps_the_pair(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    window.show()
+    source = make_validation_session(tmp_path)
+    [other] = _copies(source.moving.path, "other")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, other)
+    window.pair_combo.setCurrentIndex(1)
+    combos = (*window.image_combos, *window.channels, window.registration_combo)
+    pair_id, before = window._pair_id, [combo.currentIndex() for combo in combos]
+    for combo in combos:
+        _scroll_over(combo)
+    assert window._pair_id == pair_id and [combo.currentIndex() for combo in combos] == before
+    assert len(window.study.pairs) == 3
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_pair_list_shows_an_outcome_that_arrives_while_another_pair_is_open(
+    validation_window: ImageValidationWindow,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [other] = _copies(source.moving.path, "other")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, other)
+    if fails:
+
+        def fail(*_args: object, **_kwargs: object) -> None:
+            raise ValueError("broken")
+
+        monkeypatch.setattr("image2image.qt.dialog_validate.analyze_validation_session", fail)
+    window.start_analysis()
+    window.pair_combo.setCurrentIndex(1)
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window.pair_combo.currentIndex() == 1 and window.analysis is None
+    assert _column(window, 4) == ["Failed" if fails else "Yes", "", ""]
+    assert window.pair_combo.itemText(0).endswith("(failed)" if fails else "(analyzed)")
+
+
+def test_long_pair_names_are_shown_in_full_below_the_picker(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
+    assert window.pair_label.isVisibleTo(window.pair_bar) == (len(window.pair_combo.currentText()) > 40)
+    names = [f"SAMPLE-01-SECTION-02-{name}_registered" for name in ("AF-before", "PAS-after", "CODEX-cycle01")]
+    _load_images(window, monkeypatch, *_copies(source.moving.path, *names))
+    shown = set()
+    for index in range(window.pair_combo.count()):
+        window.pair_combo.setCurrentIndex(index)
+        assert window.pair_label.text().replace("\n", " ") == window.pair_combo.currentText()
+        if window.pair_combo.currentText().count("SAMPLE") == 2:
+            assert window.pair_label.isVisibleTo(window.pair_bar)
+        shown.add(window.pair_label.text())
+    assert len(shown) == window.pair_combo.count() == 10
+
+
+def test_pair_progress_reads_the_study_once(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, *_copies(source.moving.path, "a", "b"))
+    calls = []
+    for name in ("study_image_labels", "registered_moving_keys"):
+        function = getattr(dialog_validate, name)
+        monkeypatch.setattr(
+            dialog_validate, name, lambda study, name=name, function=function: calls.append(name) or function(study)
+        )
+    window._update_pair_progress()
+    assert window.pair_table.rowCount() == 6 and sorted(calls) == ["registered_moving_keys", "study_image_labels"]
+
+
+def test_measured_zero_shift_is_shown(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    pixels = np.random.default_rng(0).integers(0, 60000, (256, 256), dtype=np.uint16)
+    for name in ("first", "second"):
+        tifffile.imwrite(
+            tmp_path / f"{name}.ome.tiff",
+            pixels,
+            photometric="minisblack",
+            metadata={"axes": "YX", "PhysicalSizeX": 2, "PhysicalSizeY": 2},
+        )
+    _load_images(window, monkeypatch, tmp_path / "first.ome.tiff", tmp_path / "second.ome.tiff")
+    window.auto_residual_map.setChecked(True)
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert window.analysis.candidates[0].residual_map["median"] == 0
+    table = window.automatic_table
+    shown = {table.item(row, 0).text(): table.item(row, 1).text() for row in range(table.rowCount())}
+    assert shown["Median (um)"] == shown["Max (um)"] == "0"
+    assert table.isColumnHidden(2)
+
+
+def test_click_precision_is_shown_without_landmarks(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    window = validation_window
+    session = make_validation_session(tmp_path)
+    session.landmarks = []
+    session.decoys = [
+        ValidationDecoy(image=image, point=(20, 20), offset=(1, 1), clicked=(21 + shift, 21 - shift))
+        for image in ("fixed", "moving")
+        for shift in np.linspace(-1, 1, 10)
+    ]
+    window.open_path(save_validation_session(tmp_path / "session", session))
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    table = window.localization_table
+    shown = {table.item(row, 0).text(): table.item(row, 1).text() for row in range(table.rowCount())}
+    assert "Localization" in _result_tabs(window)
+    assert shown["Fixed click SD XY (um)"] and shown["Moving click SD XY (um)"]
+    assert "Residuals with a noise estimate" not in shown
+    assert not table.isColumnHidden(1) and table.isColumnHidden(2)
 
 
 def test_validation_fonts_are_consistent_and_follow_theme_changes(

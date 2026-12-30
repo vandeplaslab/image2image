@@ -17,10 +17,11 @@ from qtextra.utils.table_config import TableConfig
 from qtextra.widgets.qt_toolbar_mini import QtMiniToolbar
 from qtextraplot._mpl.views import ViewMplLine
 from qtextraplot._napari.image.wrapper import NapariImageView
-from qtpy.QtCore import Qt, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from qtpy.QtGui import QCloseEvent, QDropEvent, QImage, QKeySequence, QPixmap, QShortcut, QUndoCommand, QUndoStack
 from qtpy.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QApplication,
     QBoxLayout,
     QComboBox,
@@ -144,6 +145,24 @@ RESULT_MODES = {
     "automatic_landmarks": "Automatic landmarks",
 }
 DEFORMATION_MODES = ("area_change", "signed_jacobian", "nonpositive_jacobian")
+PAIR_TEXT_LENGTH = 40  # Longest pair name and state, in characters, that is sure to fit in the closed pair picker.
+
+
+class WheelGuard(QObject):
+    """Let the wheel scroll a page without changing the number boxes and drop-downs already on it."""
+
+    def __init__(self, page: QWidget) -> None:
+        super().__init__(page)
+        for control in (*page.findChildren(QAbstractSpinBox), *page.findChildren(QComboBox)):
+            control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            control.installEventFilter(self)
+
+    def eventFilter(self, _watched: QObject, event: QEvent) -> bool:
+        """Leave wheel events unaccepted, which makes Qt offer them to the parent widget."""
+        if event.type() != QEvent.Type.Wheel:
+            return False
+        event.ignore()
+        return True
 
 
 class LandmarkCommand(QUndoCommand):
@@ -681,6 +700,7 @@ class ImageValidationWindow(Window):
         )
         self.evidence_label = self._message_label(widget, "")
         layout.addWidget(self.evidence_label)
+        WheelGuard(widget)  # Scrolling past a drop-down must not open another pair.
         return scroll
 
     def _make_landmarks(self) -> QWidget:
@@ -922,13 +942,19 @@ class ImageValidationWindow(Window):
             size_preset="small",
             func=lambda: self.pair_combo.setCurrentIndex(self.pair_combo.currentIndex() + 1),
         )
-        hp.make_h_layout(
-            hp.make_label(bar, "Image pair"),
-            self.pair_combo,
-            self.previous_pair_btn,
-            self.next_pair_btn,
+        # Names too long for the closed picker, which would hide the fixed image and the state.
+        self.pair_label = hp.make_label(bar, "", wrap=True, selectable=True)
+        hp.make_v_layout(
+            hp.make_h_layout(
+                hp.make_label(bar, "Image pair"),
+                self.pair_combo,
+                self.previous_pair_btn,
+                self.next_pair_btn,
+                stretch_id=(1,),
+                spacing=2,
+            ),
+            self.pair_label,
             parent=bar,
-            stretch_id=(1,),
             spacing=2,
             margin=2,
         )
@@ -1120,6 +1146,8 @@ class ImageValidationWindow(Window):
         )
         page_layout.addWidget(self.report_include_paths)
         page_layout.addWidget(self.export_btn)
+
+        WheelGuard(page)  # Changing a setting discards results, so scrolling past one must not change it.
         return page
 
     def _make_direction_panel(self, parent: QWidget) -> QWidget:
@@ -1271,9 +1299,9 @@ class ImageValidationWindow(Window):
         """Return how a pair, by default the selected one, is compared."""
         return pair_status(pair or self.study.pairs[self._pair_index], registered_moving_keys(self.study))
 
-    def _pair_label(self, pair: ValidationPair) -> str:
+    def _pair_label(self, pair: ValidationPair, labels: dict[tuple[str, str], str] | None = None) -> str:
         """Name a pair in mapping order, using labels that stay unique within the study."""
-        labels = study_image_labels(self.study)
+        labels = labels or study_image_labels(self.study)
         fixed, moving = (labels.get(key, "No image") for key in pair_keys(pair))
         return f"{moving} -> {fixed}"
 
@@ -1721,6 +1749,7 @@ class ImageValidationWindow(Window):
     def _update_pair_progress(self) -> None:
         """Update landmark counts and analysis outcomes without rebuilding the pair list."""
         pairs = {pair.id: pair for pair in self.study.pairs}
+        labels, moving_keys = study_image_labels(self.study), registered_moving_keys(self.study)
         for row in range(self.pair_table.rowCount()):
             pair = pairs.get(self.pair_table.item(row, 0).data(Qt.ItemDataRole.UserRole))
             if pair is None:
@@ -1729,11 +1758,14 @@ class ImageValidationWindow(Window):
             self.pair_table.item(row, 3).setText(str(len(pair.session.landmarks) or ""))
             self.pair_table.item(row, 4).setText(outcome)
             state = {"Yes": "analyzed", "Failed": "failed"}.get(outcome, "not analyzed")
-            if not outcome and self._pair_status(pair) == "unregistered":
+            if not outcome and pair_status(pair, moving_keys) == "unregistered":
                 state = "no registration"
-            name = self._pair_label(pair)
+            name = self._pair_label(pair, labels)
             self.pair_combo.setItemText(row, f"{name} ({state})")
             self.pair_combo.setItemData(row, name, Qt.ItemDataRole.ToolTipRole)
+        text = self.pair_combo.currentText()
+        self.pair_label.setText(text.replace(" -> ", " ->\n"))
+        self.pair_label.setVisible(len(text) > PAIR_TEXT_LENGTH)
 
     def _update_actions(self) -> None:
         """Enable study-changing actions that apply to the selection and are safe while no analysis runs."""
@@ -3036,6 +3068,8 @@ class ImageValidationWindow(Window):
         if pair_id == self._pair_id:
             self._display_analysis()
             self.tabs.setCurrentIndex(3)
+        else:
+            self._update_pair_progress()
         self._set_status("Analysis complete. Results describe the supplied evidence and sampled spatial resolution.")
 
     def accept_study_analysis(self, generation: int, directory: TemporaryDirectory, result: StudyAnalysis) -> None:
@@ -3110,6 +3144,8 @@ class ImageValidationWindow(Window):
                 self._failures[pair_id] = str(error)
                 if pair_id == self._pair_id:
                     self._display_analysis()
+                else:
+                    self._update_pair_progress()
 
     def _analysis_finished(self, worker: Any, directory: TemporaryDirectory) -> None:
         if worker in self._workers:
@@ -3582,7 +3618,8 @@ class ImageValidationWindow(Window):
 
     def _fill_automatic_table(self, result: CandidateAnalysis) -> None:
         shift, auto = result.residual_map, result.automatic
-        tiles, points = shift.get("valid_tiles"), auto.get("count")
+        # None hides a source without measurements; a measured zero is a result and stays.
+        tiles, points = shift.get("valid_tiles") or None, auto.get("count") or None
         rows = [
             ("Status", tiles and (shift.get("reason") or "Measured"), points and (auto.get("reason") or "Measured")),
             ("Frame", tiles and shift.get("frame", ""), points and auto.get("frame", "")),
@@ -3595,19 +3632,24 @@ class ImageValidationWindow(Window):
         ]
         for key, label in (("mean", "Mean"), ("median", "Median"), ("rms", "RMS"), ("p95", "P95"), ("maximum", "Max")):
             rows.append((f"{label} (um)", tiles and shift.get(key), points and auto.get(key)))
-        self._fill_table(self.automatic_table, [tuple(value or None for value in row) for row in rows])
+        self._fill_table(self.automatic_table, rows)
 
     def _fill_localization_table(self, result: CandidateAnalysis) -> None:
         """Show localization precision by source and the resulting registration error budget."""
+        manual, automatic = result.localization.get("manual") or {}, bool(result.automatic.get("count"))
+        # Precision can be measured without evaluated landmarks, for example by calibrating clicks.
+        independent = bool(
+            result.validation.get("count")
+            or manual.get("sigma_fixed_xy")
+            or manual.get("sigma_moving_xy")
+            or not automatic
+        )
         rows = [
-            (
-                row["statistic"],
-                row["independent"] if result.validation.get("count") else None,
-                row["automatic"] if result.automatic.get("count") else None,
-            )
+            (row["statistic"], row["independent"] if independent else None, row["automatic"] if automatic else None)
             for row in localization_rows(result.localization)
         ]
-        self._fill_table(self.localization_table, [row for row in rows if any(v not in (None, "") for v in row[1:])])
+        empty = (None, "", "0/0")
+        self._fill_table(self.localization_table, [row for row in rows if any(v not in empty for v in row[1:])])
 
     def _fill_table(self, table: QTableWidget, rows: list[tuple[Any, ...]]) -> None:
         """Fill a table and hide the columns that have no value in any row."""
