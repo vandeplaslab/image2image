@@ -1124,6 +1124,7 @@ class ImageValidationWindow(Window):
         self._show_direction()
         self._set_message(self.result_detail, message)
         self.export_btn.setEnabled(bool(self._results or self._failures))
+        self._update_pair_progress()
 
     def _drop_result(self, pair_id: str) -> None:
         self._results.pop(pair_id, None)
@@ -1241,6 +1242,11 @@ class ImageValidationWindow(Window):
                     f"The registration maps {image_name(pair.session.moving)} to {image_name(pair.session.fixed)}, "
                     "so this pair is shown in that direction."
                 )
+            elif has_evidence(pair.session) or pair.id in self._results or pair.id in self._failures:
+                note = (
+                    "This pair already has annotations or results, so it is shown in its existing direction. "
+                    "Use Swap fixed and moving to turn it."
+                )
             else:
                 self._turn_pair(pair)
         self._show_pair(next(i for i, item in enumerate(self.study.pairs) if item.id == pair.id))
@@ -1249,11 +1255,18 @@ class ImageValidationWindow(Window):
 
     def _turn_pair(self, pair: ValidationPair) -> None:
         """Swap the roles of a pair with its annotations; results and undo steps of the old direction are dropped."""
+        # Completed trials belong to the old direction, so store them before the roles change.
+        self._trials.stop()
         swap_session(pair.session)
-        self.undo_stack.clear()
+        self._drop_undo(pair.id)
         self._drop_result(pair.id)
         self._camera_states.pop(pair.id, None)
         self._dirty = True
+
+    def _drop_undo(self, pair_id: str) -> None:
+        """Clear the undo history if any of its steps would restore old coordinates of this pair."""
+        if any(self.undo_stack.command(i).pair_id == pair_id for i in range(self.undo_stack.count())):
+            self.undo_stack.clear()
 
     def swap_pair(self) -> None:
         """Exchange the fixed and moving image of the selected pair, with its landmarks and masks."""
@@ -1446,6 +1459,8 @@ class ImageValidationWindow(Window):
         updated = image.model_copy(deep=True)
         if not self._confirm_calibration(updated, force=True) or updated.geometry == image.geometry:
             return
+        # Completed trials use the old calibration, so store them before it changes.
+        self._trials.stop()
         self.undo_stack.clear()
         affected = set_image_geometry(self.study, image, updated.geometry)
         for pair_id in affected:
@@ -1640,6 +1655,8 @@ class ImageValidationWindow(Window):
         if not choices:
             self._set_status("\n".join(issues) or "No registration paths were found.", "No registrations imported")
             return
+        # The import can turn a pair, so store completed trials in the live study before it is copied.
+        self._trials.stop()
         staged = self.study.model_copy(deep=True)
         settings = {name: getattr(self.session, name) for name in STUDY_SETTINGS}
         added: list[tuple[str, str]] = []
@@ -1686,18 +1703,24 @@ class ImageValidationWindow(Window):
             for pair_id, candidate_id in added:
                 self._drop_result(pair_id)
                 self._selected_candidates[pair_id] = candidate_id
-            if turned:
-                self.undo_stack.clear()
-                for pair_id in turned:
-                    self._camera_states.pop(pair_id, None)
+            for pair_id in turned:
+                self._drop_undo(pair_id)
+                self._camera_states.pop(pair_id, None)
+            # An imported registration can show that other pairs of its moving image are not aligned after all.
+            moving_keys = registered_moving_keys(staged)
+            for pair in staged.pairs:
+                if pair_status(pair, moving_keys) == "unregistered":
+                    self._drop_result(pair.id)
             self.study = staged
             self._dirty = True
             target_id = previous.id if any(pair_id == previous.id for pair_id, _ in added) else added[0][0]
             self._show_pair(next(i for i, pair in enumerate(staged.pairs) if pair.id == target_id))
+        notes = list(issues)
+        if turned:
+            notes.append(f"Fixed and moving were exchanged in {len(turned)} pair(s) to match the registration.")
         self._set_status(
-            "\n".join(issues)
-            if issues
-            else "Add independent landmarks or corresponding masks, then use Analyze pair or Analyze all.",
+            "\n".join(notes)
+            or "Add independent landmarks or corresponding masks, then use Analyze pair or Analyze all.",
             f"Imported {len(added)} registration path(s); {len(issues)} skipped or failed",
         )
 
@@ -2027,6 +2050,7 @@ class ImageValidationWindow(Window):
         else:
             self._dirty = True
             self._drop_result(pair_id)
+            self._update_pair_progress()
 
     def _live_errors(self) -> dict[str, dict[str, Any]]:
         """Measure landmark residuals with the cached registration, without dense maps."""
@@ -2561,7 +2585,7 @@ class ImageValidationWindow(Window):
             _start_thread=False,
             _ignore_errors=True,
         )
-        worker.returned.connect(partial(self._landmarks_detected, pair_id, session.landmarks))
+        worker.returned.connect(partial(self._landmarks_detected, pair_id, session))
         worker.errored.connect(
             lambda exc: self._set_status(
                 "Detection cancelled." if isinstance(exc, AnalysisCancelled) else f"Detection failed: {exc}"
@@ -2575,13 +2599,19 @@ class ImageValidationWindow(Window):
         worker.start()
 
     def _landmarks_detected(
-        self, pair_id: str, before: list[ValidationLandmark], result: tuple[list[ValidationLandmark], dict]
+        self, pair_id: str, before: ValidationSession, result: tuple[list[ValidationLandmark], dict]
     ) -> None:
+        """Add detected landmarks, unless the pair they were measured on has changed since."""
         if self._closing:
             return
+
+        def inputs(session: ValidationSession) -> tuple:
+            images = [(image_key(image), image.geometry) for image in (session.fixed, session.moving) if image]
+            return images, [point.id for point in session.landmarks]
+
         landmarks, summary = result
-        if pair_id != self._pair_id or [p.id for p in self.session.landmarks] != [p.id for p in before]:
-            self._set_status("Landmarks changed during detection; detect again to add automatic landmarks.")
+        if pair_id != self._pair_id or inputs(self.session) != inputs(before):
+            self._set_status("Images or landmarks changed during detection; detect again to add automatic landmarks.")
             return
         if not landmarks:
             self._set_status(summary.get("reason") or "No reliable matches were found.", "No landmarks detected")
@@ -2887,7 +2917,6 @@ class ImageValidationWindow(Window):
         )
         self.analysis = self._results.get(self._pair_id)
         self._result_directory = self._directories.get(self._pair_id)
-        self._update_pair_progress()
         if self.analysis is None:
             return
         rows = comparison_rows(self.analysis)

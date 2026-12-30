@@ -38,7 +38,8 @@ their settings. Valis, 3D images, and external transform formats are not support
 
    **Swap fixed and moving** also swaps landmarks and masks and clears the results of the pair. Registered pairs keep the
    direction of their registration. If a registration is added to a pair listed the other way round, that pair is turned
-   to match it.
+   to match it. Choosing the images of an annotated or analyzed pair in reverse opens it in its existing direction.
+   Swapping ends running localization trials, keeping the completed ones, and discards a running landmark detection.
 3. Choose the image channels to display. Fixed and moving viewers are stacked vertically with resizable panels.
    RGB images offer **RGB**, **R**, **G**, and **B** display choices; new RGB imports start in full color.
    Their image toolbars open layer controls for contrast, gamma, opacity, and colormap. Display adjustments do not

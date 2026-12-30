@@ -876,8 +876,80 @@ def test_registration_import_meets_a_pair_in_the_opposite_direction(
     pair_id = window._pair_id
     window.open_path(path)
     assert window._pair_id == pair_id and _column(window, 2) == ["Registered"]
+    assert "exchanged in 1 pair" in window.statusbar.currentMessage()
     assert Path(window.session.fixed.path).name == "fixed.ome.tiff"
     assert window.session.landmarks[0].fixed == (20, 24) and window.session.landmarks[0].moving == (23, 28)
+
+
+def test_choosing_an_annotated_pair_in_reverse_keeps_its_direction_and_results(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    _load_images(window, monkeypatch, *_copies(source.fixed.path, "a", "b", "c"))
+    fixed, moving = window.image_combos
+    moving.setCurrentIndex(2)
+    fixed.setCurrentIndex(1)
+    window.begin_pair()
+    _click(window, 0, (20, 24))
+    _click(window, 1, (23, 28))
+    window.start_analysis()
+    qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    pair_id = window._pair_id
+    assert list(window._results) == [pair_id], window.statusbar.currentMessage()
+    window._open_pair(window.study.images[0].image, window.study.images[1].image)
+    fixed.setCurrentIndex(2)
+    assert window._pair_id == pair_id and window.session.fixed is window.study.images[1].image
+    assert window.session.landmarks[0].fixed == (20, 24)
+    assert window.analysis is not None and window.undo_stack.count() == 1
+    assert "Use Swap" in window.statusbar.currentMessage()
+    # Turning an untouched pair keeps the undo steps of the others.
+    window._open_pair(window.study.images[2].image, window.study.images[0].image)
+    assert window.session.fixed is window.study.images[2].image and window.undo_stack.count() == 1
+
+
+def test_import_drops_results_of_pairs_it_shows_to_be_unaligned(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    [other] = _copies(source.moving.path, "other")
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path, other)
+    for row in range(3):
+        window.pair_table.selectRow(row)
+        window.start_analysis()
+        qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+    assert _column(window, 4) == ["Yes"] * 3, window.statusbar.currentMessage()
+    window.open_path(source.candidates[0].path)
+    assert _column(window, 2) == ["Registered", "Already aligned", "No registration"]
+    assert _column(window, 4) == ["", "Yes", ""] and len(window._results) == 1
+
+
+def test_analyzed_column_follows_invalidated_results(
+    validation_window: ImageValidationWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    window = validation_window
+    window.open_path(save_validation_study(tmp_path / "study", make_validation_study(tmp_path)))
+
+    def analyze() -> None:
+        window.start_analysis_all()
+        qtbot.waitUntil(lambda: not window._workers, timeout=30000)
+        assert _column(window, 4) == ["Yes", "Yes"], window.statusbar.currentMessage()
+
+    analyze()
+    window.max_grid.setValue(8.0)
+    assert _column(window, 4) == ["", ""]
+    analyze()
+    window.add_mask_pair()
+    assert sorted(_column(window, 4)) == ["", "Yes"]
+    window.delete_mask_pair()
+    analyze()
+    # An undo step of a pair that is not open also updates its row.
+    window._set_landmarks(window.session.landmarks[:1], "Delete landmark")
+    window.pair_table.selectRow(1)
+    analyze()
+    window.undo_stack.undo()
+    assert _column(window, 3) == ["2", "2"] and _column(window, 4) == ["", "Yes"]
 
 
 def test_unregistered_pairs_are_blocked_until_confirmed_as_aligned(
@@ -1434,6 +1506,91 @@ def test_decoy_trials_store_known_offsets_and_survive_save(
     assert window.session.decoys == []
     reopened = json.loads(path.read_text())
     assert reopened["schema_version"] == "2.3" and len(reopened["pairs"][0]["session"]["decoys"]) == 1
+
+
+@pytest.mark.parametrize("change", ["swap", "calibration"])
+def test_detection_is_discarded_when_the_pair_changes(
+    validation_window: ImageValidationWindow,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    window = validation_window
+    _load_images(window, monkeypatch, *_textured_pair(tmp_path))
+    window.detect_landmarks()
+    assert window._assist_workers
+    if change == "swap":
+        window.swap_btn.click()
+    else:
+        _recalibrate(window, monkeypatch)
+    qtbot.waitUntil(lambda: not window._assist_workers, timeout=60000)
+    assert not window.session.landmarks and "changed during detection" in window.statusbar.currentMessage()
+
+
+def _recalibrate(window: ImageValidationWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Double the pixel spacing of the first image through its edit button."""
+
+    def confirm(image: ValidationImage, force: bool = False) -> bool:
+        spacing = image.geometry.spacing
+        image.geometry = image.geometry.model_copy(update={"spacing": (spacing[0] * 2, spacing[1] * 2)})
+        return True
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(window, "_confirm_calibration", confirm)
+        window.image_table.selectRow(0)
+        window.edit_image_btn.click()
+
+
+@pytest.mark.parametrize("change", ["swap", "calibration", "import"])
+def test_running_trials_are_stored_before_the_pair_changes(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    paths = [source.fixed.path, source.moving.path]
+    # The registration maps moving to fixed, so importing it turns a pair listed the other way round.
+    _load_images(window, monkeypatch, *(reversed(paths) if change == "import" else paths))
+    for offset in (0, 10):
+        window.begin_pair()
+        _click(window, 0, (20 + offset, 24))
+        _click(window, 1, (23 + offset, 28))
+    window.cancel_pair()
+    window._trials.start_reclick(2)
+    point = window._trials._queue[0].model_copy()
+    _click(window, 0, (point.fixed[0] + 0.5, point.fixed[1]))
+    _click(window, 1, (point.moving[0], point.moving[1] + 0.5))
+    assert window._trials.active
+    if change == "swap":
+        window.swap_btn.click()
+    elif change == "import":
+        window.open_path(source.candidates[0].path)
+    else:
+        _recalibrate(window, monkeypatch)
+    assert not window._trials.active
+    [stored] = [item for item in window.session.landmarks if item.repeats]
+    if change != "calibration":
+        assert stored.fixed == point.moving
+        assert stored.repeats[0].fixed == (point.moving[0], point.moving[1] + 0.5)
+        assert stored.repeats[0].moving == (point.fixed[0] + 0.5, point.fixed[1])
+    else:
+        # A shift of half a unit on the image becomes one unit once its spacing is doubled.
+        np.testing.assert_allclose(np.subtract(stored.repeats[0].fixed, stored.fixed), (1, 0))
+        np.testing.assert_allclose(np.subtract(stored.repeats[0].moving, stored.moving), (0, 0.5))
+
+
+def test_running_decoy_trials_follow_a_swap(
+    validation_window: ImageValidationWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = validation_window
+    source = make_validation_session(tmp_path)
+    _load_images(window, monkeypatch, source.fixed.path, source.moving.path)
+    window._trials.start_decoys(2)
+    decoy = window._trials._current
+    assert decoy.image == "fixed"
+    _click(window, 1, tuple(np.add(decoy.point, decoy.offset)))
+    window.swap_btn.click()
+    assert not window._trials.active and [item.image for item in window.session.decoys] == ["moving"]
 
 
 def test_localization_direction_and_grid_controls(
