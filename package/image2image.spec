@@ -1,155 +1,122 @@
-"""Universal image2image pyinstaller spec file."""
-from __future__ import annotations
-import os
-from pathlib import Path
-import inspect
+"""PyInstaller spec for image2image on macOS, Windows and Linux.
 
-import debugpy._vendored
-import imagecodecs
-import napari
-import qtpy
+Local builds run it through `package/build.py`; CI runs it directly with `pyinstaller package/image2image.spec`.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+from koyo.pyinstaller import get_runtime_hooks, load_hooks
 from koyo.timer import MeasureTimer
-from koyo.system import IS_MAC
-from PyInstaller.building.build_main import COLLECT, EXE, MERGE, PYZ, TOC, Analysis
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.building.build_main import COLLECT, EXE, PYZ, Analysis
 
 import image2image
-from image2image.assets import ICON_ICO as ICON_APP_ICO
+from image2image.assets import ICON_ICO
 
-block_cipher = None
+IS_MAC = sys.platform == "darwin"
+BUNDLE_IDENTIFIER = "com.vandeplaslab.image2image"
 
-# allowed values: all, imports, bootloader, noarchive
-DEBUG_MODE = os.getenv("PYINSTALLER_DEBUG", "imports")
-print("DEBUG_MODE", DEBUG_MODE)
-# allowed values: debug, info, warning, error, critical
-LOG_MODE = os.getenv("PYINSTALLER_LOG", "DEBUG")
-print("LOG_MODE", LOG_MODE)
+
+def _get_pyinstaller_debug_mode() -> bool | str:
+    """Return the PyInstaller bootloader debug mode from the environment."""
+    debug_mode = os.getenv("PYINSTALLER_DEBUG", "").strip()
+    if not debug_mode or debug_mode.lower() in {"0", "false", "no", "off", "none"}:
+        return False
+    if debug_mode.lower() in {"1", "true", "yes", "on"}:
+        return "all"
+    return debug_mode
+
+
+DEBUG_MODE = _get_pyinstaller_debug_mode()
+print("PyInstaller debug mode:", DEBUG_MODE)
 # allowed values: hide-early, minimize-late, minimize-early, hide-late
 CONSOLE_MODE = os.getenv("PYINSTALLER_CONSOLE", "hide-early")
-print("CONSOLE_MODE", CONSOLE_MODE)
 
+PACKAGE_DIR = Path(SPECPATH)  # noqa: F821 - provided by PyInstaller
+sys.path.insert(0, str(PACKAGE_DIR))
+from itk_trim import is_unused_itk_file  # noqa: E402
+from library_copies import prefer_library_copies  # noqa: E402
 
-# Get the parent directory of this file
-parent = Path(inspect.getfile(lambda: None)).parent.resolve()
-hooks_dir = parent / "_hooks"
-assert hooks_dir.exists(), "Hooks directory does not exist"
-runtimehooks_dir = parent / "_runtimehooks"
+HOOKS_DIR = PACKAGE_DIR / "_hooks"
+RUNTIMEHOOKS_DIR = PACKAGE_DIR / "_runtimehooks"
+SCRIPT_FILE = PACKAGE_DIR / "launcher.py"
 
-assert runtimehooks_dir.exists(), "Runtime hooks directory does not exist"
-runtimehooks = [str(f) for f in runtimehooks_dir.glob("hook-*.py")]
-print(runtimehooks)
+with MeasureTimer() as timer:
+    hiddenimports, datas, binaries = load_hooks(HOOKS_DIR)
+    print(f"Hooks took {timer.format(timer.elapsed_since_last())}")
+    print(f"  hiddenimports: {len(hiddenimports)}, datas: {len(datas)}, binaries: {len(binaries)}")
 
-script_file = parent.parent / "src" / "image2image" / "__main__.py"
-assert script_file.exists(), "Script file does not exist"
-
-
-def _make_analysis(path: str | Path):
-    return Analysis(
-        [str(path)],
-        binaries=[],
-        datas=[]
-            + collect_data_files("qtextra")
-            + collect_data_files("qtextraplot")
-            + collect_data_files("image2image")
-            + collect_data_files("napari")
-            + collect_data_files("xmlschema")
-            + collect_data_files("ome_types")
-            + collect_data_files("distributed")
-            + collect_data_files("freetype")
-            + collect_data_files("glasbey")
-            + collect_data_files("sklearn")
-            + [(os.path.dirname(debugpy._vendored.__file__), "debugpy/_vendored")],
-        hiddenimports=[
-            "freetype",
-            "six",
-            "pkg_resources",
-            "glasbey",
-        ],
-        hookspath=[str(hooks_dir)],
-        runtime_hooks=runtimehooks,
-        excludes=[
-            "tcl",
-            "Tkconstants",
-            "Tkinter",
-        ],
-        cipher=block_cipher,
+    analysis = Analysis(
+        [str(SCRIPT_FILE)],
+        binaries=binaries,
+        datas=datas,
+        hiddenimports=hiddenimports,
+        runtime_hooks=get_runtime_hooks(RUNTIMEHOOKS_DIR),
+        excludes=["tcl", "Tkconstants", "Tkinter", "black", "mypy", "pyspa"],
     )
+    n_files = len(analysis.binaries) + len(analysis.datas)
+    analysis.binaries = [entry for entry in analysis.binaries if not is_unused_itk_file(entry[0])]
+    analysis.datas = [entry for entry in analysis.datas if not is_unused_itk_file(entry[0])]
+    print(f"Left out {n_files - len(analysis.binaries) - len(analysis.datas)} files of unused ITK modules")
+    analysis.binaries = prefer_library_copies(analysis.binaries, analysis.binaries)
+    analysis.datas = prefer_library_copies(analysis.datas, analysis.binaries)
+    print(f"Analysis took {timer.format(timer.elapsed_since_last())}")
 
+    pyz = PYZ(analysis.pure)
+    print(f"PYZ took {timer.format(timer.elapsed_since_last())}")
 
-def _make_exe(pyz: PYZ, analysis: Analysis, name: str, icon: Path = ICON_APP_ICO):
-    """Make the executable."""
-    kws = {}
-    if IS_MAC:
-        kws = {
-            "entitlements_file": str(parent / "macos-pyinstaller" / "entitlements.plist"),
-            "bundle_identifier": "com.vandeplaslab.image2image",
-        }
-
-    return EXE(
+    platform_options = (
+        {"console": False, "entitlements_file": str(PACKAGE_DIR / "macos-pyinstaller" / "entitlements.plist")}
+        if IS_MAC
+        else {"console": True, "hide_console": CONSOLE_MODE}
+    )
+    exe = EXE(
         pyz,
         analysis.scripts,
         exclude_binaries=True,
-        name=name,
+        # macOS: the name must differ from the COLLECT directory on a case-insensitive file system
+        name="image2image_" if IS_MAC else "image2image",
         debug=DEBUG_MODE,
         strip=False,
-        upx=True,
-        console=True,  # False,
-        hide_console=CONSOLE_MODE,
+        upx=False,
         bootloader_ignore_signals=False,
-        icon=icon,
-        **kws,
+        icon=str(ICON_ICO),
+        bundle_identifier=BUNDLE_IDENTIFIER if IS_MAC else None,
+        **platform_options,
     )
+    print(f"EXE took {timer.format(timer.elapsed_since_last())}")
 
-
-def _print_timing(name: str, timer_: MeasureTimer, since_last: bool=True) -> None:
-    try:
-        print(f"{name} took {timer_(since_last=since_last)}")
-    except UnicodeEncodeError:
-        print(f"{name} took {timer_(since_last=since_last).encode('utf-8')}")
-
-
-# main app / launcher
-with MeasureTimer() as timer:
-    launcher_analysis = _make_analysis(script_file)
-    _print_timing("Analysis", timer)
-
-    launcher_pyz = PYZ(launcher_analysis.pure)
-    _print_timing("PYZ", timer)
-
-    launcher_exe = _make_exe(launcher_pyz, launcher_analysis, "image2image_")
-    _print_timing("EXE", timer)
-
-    image2image_coll = COLLECT(
-        launcher_exe,
-        launcher_analysis.binaries,
-        launcher_analysis.zipfiles,
-        launcher_analysis.datas,
+    collect = COLLECT(
+        exe,
+        analysis.binaries,
+        analysis.zipfiles,
+        analysis.datas,
         strip=False,
-        debug=DEBUG_MODE,
-        upx=True,
+        upx=False,
         name="image2image",
     )
-    _print_timing("COLLECT", timer)
+    print(f"COLLECT took {timer.format(timer.elapsed_since_last())}")
 
     if IS_MAC:
-        image2imag_app = BUNDLE(
-            image2image_coll,
+        app = BUNDLE(  # noqa: F821 - provided by PyInstaller
+            collect,
             name="image2image.app",
-            icon=ICON_APP_ICO,
-            bundle_identifier="com.vandeplaslab.image2image",
+            icon=str(ICON_ICO),
+            bundle_identifier=BUNDLE_IDENTIFIER,
             info_plist={
-                "CFBundleIdentifier": "com.vandeplaslab.image2image",
-                "CFBundleName": "autoims",
+                "CFBundleIdentifier": BUNDLE_IDENTIFIER,
+                "CFBundleName": "image2image",
                 "NSPrincipalClass": "NSApplication",
                 "NSRequiresAquaSystemAppearance": "Yes",
                 "NSHighResolutionCapable": "True",
                 "LSHandlerRank": "Default",
-                "NSHumanReadableCopyright": "Copyright © 2023-2025 Van de Plas lab. All Rights Reserved",
+                "NSHumanReadableCopyright": "Copyright 2023-2026 Van de Plas lab. All Rights Reserved",
                 "LSMinimumSystemVersion": "10.13",
-                "CFBundleShortVersionString": "0.0.1",
+                "CFBundleShortVersionString": image2image.__version__,
+                "CFBundleVersion": image2image.__version__,
             },
         )
-        _print_timing("BUNDLE", timer)
+        print(f"BUNDLE took {timer.format(timer.elapsed_since_last())}")
 
-# Give information about build time
-_print_timing("APP", timer, since_last=False)
+print(f"Built image2image in {timer()}")

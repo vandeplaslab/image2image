@@ -1,0 +1,19 @@
+# Everything installed into the packaging environment. Paths are relative to this directory.
+# The resolved versions are locked in requirements.txt: after changing this file, or to take newer versions of
+# registry packages, build with -u / -upgrade, review the diff of requirements.txt and commit it.
+
+# image2image and the libraries developed alongside it, from their sibling checkouts
+image2image[pyqt6] @ ..
+image2image-io @ ../../image2image-io
+image2image-reg @ ../../image2image-reg
+ims-utils @ ../../ims-utils
+imzy @ ../../imzy
+koyo @ ../../koyo
+pytsf @ ../../timsMac
+qtextra[console,sentry] @ ../../qtextra
+qtextraplot[1d,2d,mpl] @ ../../qtextraplot
+yoki5 @ ../../yoki5
+
+# Registry packages
+pyinstaller>=6
+pyqt6>=6.9.1

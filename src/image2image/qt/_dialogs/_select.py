@@ -400,7 +400,7 @@ class MovingWidget(LoadWidget):
             )
         ):
             READER_CONFIG.view_type = "overlay"
-            self.view_type_choice.value = "Overlay"
+            self.view_type_choice.setValue("Overlay")
             return
         self.evt_view_type.emit(value.lower())  # noqa
 

@@ -29,11 +29,14 @@ ALLOWED_PROJECT_WSIPREP_FORMATS = (
     "JSON project (*.i2wsiprep.json);; "
     "TOML project (*.i2wsiprep.toml);;"
 )
+ELASTIX_PROJECT_SUFFIX = ".elastix"
+ELASTIX_PROJECT_SUFFIXES = (ELASTIX_PROJECT_SUFFIX, ".wsireg")
+ELASTIX_PROJECT_GLOBS = " ".join(f"*{suffix}" for suffix in ELASTIX_PROJECT_SUFFIXES)
 ALLOWED_PROJECT_ELASTIX_FORMATS = (
-    "Any projects (*.json *.toml *.i2wsireg.json *.i2wsireg.toml *.wsireg *.i2reg *.config.json);; "
+    f"Any projects (*.json *.toml *.i2wsireg.json *.i2wsireg.toml {ELASTIX_PROJECT_GLOBS} *.i2reg *.config.json);; "
     "JSON project (*.json *.i2reg.json);; "
     "TOML project (*.toml *.i2reg.toml);;"
-    "I2Reg project (*.wsireg *.i2reg *.config.json);;"
+    f"I2Reg project ({ELASTIX_PROJECT_GLOBS} *.i2reg *.config.json);;"
 )
 
 ALLOWED_PROJECT_VALIS_FORMATS = (
@@ -44,10 +47,12 @@ ALLOWED_PROJECT_VALIS_FORMATS = (
 )
 
 ALLOWED_IMAGE_FORMATS = (
-    "Any imaging (*.d *.tsf *.tdf *.imzML  *.ibd *.data *.metadata.h5 peaks_*.h5 *.npy *.npz *.czi *.ome.tiff *.tiff"
-    "*.scn *.tif *.qptiff *.qptiff.raw *.qptiff.intermediate *.svs *.ndpi *.ome.zarr *.jpg *.jpeg *.png);; "
+    "Any imaging (*.d *.tsf *.tdf *.imzML *.ibd *.sbd *.slx *.data *.metadata.h5 peaks_*.h5 *.npy *.npz *.czi"
+    " *.ome.tiff *.tiff *.scn *.tif *.qptiff *.qptiff.raw *.qptiff.intermediate *.svs *.ndpi *.ome.zarr"
+    " *.jpg *.jpeg *.png);; "
     "Bruker (*.d *.tsf *.tdf);; "
     "imzML (*.imzML *.ibd);; "
+    "SCiLS Lab (*.sbd *.slx);; "
     "ionglow (*.data *.metadata.h5 peaks_*.h5);;"
     "AnnData (*.h5ad);;"
     "Numpy (*.npy *.npz);;"
@@ -58,11 +63,13 @@ ALLOWED_IMAGE_FORMATS = (
     "PNG (*.png);;"
 )
 ALLOWED_IMAGE_FORMATS_WITH_GEOJSON = (
-    "Any imaging (*.d *.tsf *.tdf *.imzML  *.ibd *.data *.metadata.h5 peaks_*.h5 *.npy *.npz *.czi *.ome.tiff *.tiff"
-    "*.scn*.tif *.qptiff *.qptiff.raw *.qptiff.intermediate *.svs *.ndpi *.jpg *.jpeg *.png *.ome.zarr *.geojson *.json"
-    " *.csv *.tsv *.txt *.parquet);; "
+    "Any imaging (*.d *.tsf *.tdf *.imzML *.ibd *.sbd *.slx *.data *.metadata.h5 peaks_*.h5 *.npy *.npz *.czi"
+    " *.ome.zarr *.ome.tiff *.tiff *.scn *.tif *.qptiff *.qptiff.raw *.qptiff.intermediate *.svs *.ndpi"
+    " *.jpg *.jpeg *.png *.geojson *.json "
+    "*.csv *.tsv *.txt *.parquet);; "
     "Bruker (*.d *.tsf *.tdf);; "
     "imzML (*.imzML *.ibd);; "
+    "SCiLS Lab (*.sbd *.slx);; "
     "ionglow (*.data *.metadata.h5 peaks_*.h5);;"
     "AnnData (*.h5ad);;"
     "Numpy (*.npy *.npz);;"

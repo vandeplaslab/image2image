@@ -28,7 +28,7 @@ class AboutDialog(QtFramelessPopup):
         from image2image.assets import ICON_SVG
 
         package_text = "<br>"
-        for package in ["image2image", "image2image-io", "image2image-reg", "valis"]:
+        for package in ["image2image", "image2image-io", "image2image-reg", "image2image-valis"]:
             package_text += f"<b>{package} version:</b> {get_version(package)}<br>"
 
         links = {

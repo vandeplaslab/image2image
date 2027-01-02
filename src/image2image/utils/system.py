@@ -102,7 +102,7 @@ def get_system_info(as_html=False) -> None:
         ("scipy", "SciPy"),
         ("dask", "Dask"),
         ("zarr", "Zarr"),
-        ("valis", "valis-wsi"),
+        ("image2image_valis", "image2image-valis"),
         ("itk", "ITK"),
         ("SimpleITK", "SimpleITK"),
     )

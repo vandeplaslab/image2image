@@ -21,6 +21,7 @@ from qtpy.QtWidgets import QLayout
 from tqdm import tqdm
 
 from image2image.config import get_elastix3d_config
+from image2image.enums import ELASTIX_PROJECT_SUFFIX
 from image2image.utils.utilities import (
     copy_layer_spatial_calibration,
     format_group_info,
@@ -103,7 +104,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_add_metadata(self) -> None:
         """Add metadata."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             logger.trace("No images loaded")
             return
         _groups, dataset_to_group_map = self._get_groups()
@@ -117,13 +118,15 @@ class GroupByDialog(WsiPrepMixin):
             if not tag:
                 logger.trace("No metadata tag specified")
                 return
-            for key, group_id in tqdm(dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows):
+            for key, group_id in tqdm(
+                dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
+            ):
                 self.registration.images[key].metadata[tag] = group_id
             logger.trace(f"Added metadata tag {tag} to {len(dataset_to_group_map)} images")
 
     def on_group_by(self) -> None:
         """Group by user specified string."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         groups, dataset_to_group_map = self._get_groups()
         if (
@@ -138,10 +141,10 @@ class GroupByDialog(WsiPrepMixin):
         ):
             return
         with MeasureTimer() as timer, self.table.block_model():
-            values = [-1] * self.table.n_rows
+            values = [-1] * self.table.rowCount()
             if dataset_to_group_map:
                 for key, group_id in tqdm(
-                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows
+                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
                 ):
                     self.registration.images[key].group_id = group_id
                     index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
@@ -153,7 +156,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_group_by_slide(self) -> None:
         """Group by slide. Each slide is given it's own group."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         groups, dataset_to_group_map = self._get_groups(by_slide=True)
         if (
@@ -168,10 +171,10 @@ class GroupByDialog(WsiPrepMixin):
         ):
             return
         with MeasureTimer() as timer, self.table.block_model():
-            values = [-1] * self.table.n_rows
+            values = [-1] * self.table.rowCount()
             if dataset_to_group_map:
                 for key, group_id in tqdm(
-                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.n_rows
+                    dataset_to_group_map.items(), desc="Grouping images...", total=self.table.rowCount()
                 ):
                     self.registration.images[key].group_id = group_id
                     index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
@@ -183,7 +186,7 @@ class GroupByDialog(WsiPrepMixin):
 
     def on_order_by(self) -> None:
         """Reorder images according to the current group identification."""
-        if self.table.n_rows == 0:
+        if self.table.rowCount() == 0:
             return
         if self.registration.is_ordered() and not hp.confirm(
             self,
@@ -194,8 +197,8 @@ class GroupByDialog(WsiPrepMixin):
         with MeasureTimer() as timer, self.table.block_model():
             self.registration.reorder()
             layers = []
-            values = [0] * self.table.n_rows
-            for key in tqdm(self.registration.key_iter(), desc="Reordering images...", total=self.table.n_rows):
+            values = [0] * self.table.rowCount()
+            for key in tqdm(self.registration.key_iter(), desc="Reordering images...", total=self.table.rowCount()):
                 index = self.table.find_index_of(self.TABLE_CONFIG.key, key)
                 values[index] = self.registration.images[key].image_order
                 if key in self.view.layers:
@@ -297,7 +300,7 @@ class MaskDialog(WsiPrepMixin):
         return layer
 
     def _get_default_crop_area(self) -> tuple[int, int, int, int]:
-        (_, y, x) = self.view.viewer.camera.center
+        (_, y, x) = self.view.viewer.scene.camera.center
         top, bottom = y - 4096, y + 4096
         left, right = x - 4096, x + 4096
         return max(0, left), max(0, right), max(0, top), max(0, bottom)
@@ -555,12 +558,12 @@ class ConfigDialog(WsiPrepMixin):
         project_prefix, project_suffix = self._get_suffix_prefix()
         get_elastix3d_config().project_tag = project_tag = self.project_tag.text() or "group"
         if group:
-            return f"{project_prefix}{project_tag}={group.group_id}{project_suffix}.wsireg"
-        return f"{project_prefix}{project_tag}{project_suffix}.wsireg"
+            return f"{project_prefix}{project_tag}={group.group_id}{project_suffix}{ELASTIX_PROJECT_SUFFIX}"
+        return f"{project_prefix}{project_tag}{project_suffix}{ELASTIX_PROJECT_SUFFIX}"
 
     def on_export(self):
         """Export to disk."""
-        if list(self.output_dir.glob("*.wsireg")) and not hp.confirm(
+        if any(self.output_dir.glob(f"*{ELASTIX_PROJECT_SUFFIX}")) and not hp.confirm(
             self,
             "Are you sure you wish to overwrite existing files?",
             "Are you sure?",

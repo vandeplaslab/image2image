@@ -67,7 +67,7 @@ class ChannelRenameDialog(MixinDialog):
         scene_metadata["channel_names"] = []
 
         # iterate over all rows and update metadata
-        for row in range(self.table.n_rows):
+        for row in range(self.table.rowCount()):
             scene_metadata["keep"].append(self.table.get_value(self.TABLE_CONFIG.check, row))
             scene_metadata["channel_ids"].append(self.table.get_value(self.TABLE_CONFIG.channel_index, row))
             scene_metadata["channel_names"].append(self.table.get_value(self.TABLE_CONFIG.channel_name, row))
@@ -80,7 +80,7 @@ class ChannelRenameDialog(MixinDialog):
         replace_with = self.replace_with.text()
         if not search_for or not replace_with:
             return
-        for row in range(self.table.n_rows):
+        for row in range(self.table.rowCount()):
             channel_name = self.table.get_value(self.TABLE_CONFIG.channel_name, row)
             new_channel_name = channel_name.replace(search_for, replace_with)
             self.table.set_value(self.TABLE_CONFIG.channel_name, row, new_channel_name)
@@ -111,7 +111,7 @@ class ChannelRenameDialog(MixinDialog):
         data = []
         # for scene_index, scene_metadata in self.reader_metadata.items():
         for keep, channel_index, channel_name in zip(
-            scene_metadata["keep"], scene_metadata["channel_ids"], scene_metadata["channel_names"]
+            scene_metadata["keep"], scene_metadata["channel_ids"], scene_metadata["channel_names"], strict=False
         ):
             data.append([keep, self.scene_index, channel_index, channel_name])
         # set data in table
@@ -210,7 +210,7 @@ class MergeDialog(MixinDialog):
         scene_metadata = self.scene_metadata
 
         data = []
-        for channel_index, channel_name in zip(scene_metadata["channel_ids"], scene_metadata["channel_names"]):
+        for channel_index, channel_name in zip(scene_metadata["channel_ids"], scene_metadata["channel_names"], strict=False):
             channel_id_to_merge = scene_metadata.get("channel_id_to_merge", {})
             merge_name = channel_id_to_merge.get(channel_index, "")
             data.append([False, channel_index, channel_name, merge_name])

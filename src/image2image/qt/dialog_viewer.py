@@ -11,14 +11,20 @@ from image2image_io.config import CONFIG as READER_CONFIG
 from koyo.typing import PathLike
 from loguru import logger
 from qtextra.utils.utilities import connect
-from qtpy.QtWidgets import QDialog, QWidget
+from qtpy.QtCore import Qt
+from qtpy.QtWidgets import QDialog, QSplitter, QWidget
 
 from image2image import __version__
 from image2image.config import get_viewer_config
 from image2image.enums import ALLOWED_PROJECT_VIEWER_FORMATS
 from image2image.qt._dialog_mixins import SingleViewerMixin
 from image2image.qt._dialogs._select import LoadWidget
-from image2image.utils.utilities import MICROMETER_UNITS, ensure_extension, get_resolution_options
+from image2image.utils.utilities import (
+    MICROMETER_UNITS,
+    ensure_extension,
+    get_resolution_options,
+    list_paths_safe,
+)
 
 if ty.TYPE_CHECKING:
     from image2image_io.readers import ShapesReader
@@ -67,8 +73,18 @@ class ImageViewerWindow(SingleViewerMixin):
                 image_path = [image_path]
             self._image_widget.on_set_path(image_path)
         if image_dir:
-            image_path = list(Path(image_dir).rglob("*"))
-            self._image_widget.on_set_path(image_path)
+            image_path, errors = list_paths_safe(image_dir)
+            for error in errors:
+                logger.warning(f"Could not read '{error.filename}' when opening images: {error}")
+            if errors:
+                hp.toast(
+                    self,
+                    "Some paths could not be read",
+                    f"Skipped {len(errors)} location(s) in <b>{image_dir}</b> that could not be read. See log for details.",
+                    icon="warning",
+                )
+            if image_path:
+                self._image_widget.on_set_path(image_path)
 
     @staticmethod
     def _setup_config() -> None:
@@ -341,12 +357,10 @@ class ImageViewerWindow(SingleViewerMixin):
     def _setup_ui(self) -> None:
         """Create panel."""
         self.view = self._make_image_view(
-            self, add_toolbars=False, allow_extraction=False, disable_controls=True, disable_new_layers=True
+            self, add_toolbars=True, allow_extraction=False, disable_controls=True, disable_new_layers=True
         )
         self.view.widget.canvas.events.key_press.connect(self._on_canvas_key_press)
         side_widget = QWidget()
-        side_widget.setMinimumWidth(400)
-        side_widget.setMaximumWidth(400)
 
         self._image_widget = LoadWidget(
             self,
@@ -384,13 +398,16 @@ class ImageViewerWindow(SingleViewerMixin):
         side_layout.addRow(self.view.widget.layers)
         side_layout.addRow(self.view.widget.viewerButtons)
 
-        widget = QWidget()
-        self.setCentralWidget(widget)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.view.widget)
+        splitter.addWidget(side_widget)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setSizes([800, 400])
 
-        layout = hp.make_h_layout(parent=widget, margin=3, spacing=2)
-        layout.addWidget(self.view.widget, stretch=True)
-        layout.addWidget(hp.make_v_line())
-        layout.addWidget(side_widget)
+        widget = QWidget()
+        hp.make_h_layout(splitter, parent=widget, margin=3)
+        self.setCentralWidget(widget)
 
         # extra settings
         self._make_menu()

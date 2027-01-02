@@ -20,7 +20,7 @@ It let's you load multiple datasets together, apply different transformations to
 
 ## Registration apps
 
-### [Registration app](apps/register.md)
+### [Fiducials App](apps/register.md)
 
 This app let's you establish the affine transformation between a pair of images using fiducial markers. 
 This can be useful in co-registering imaging mass spectrometry (IMS) data with microscopy data.

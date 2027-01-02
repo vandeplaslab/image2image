@@ -6,11 +6,15 @@ import os
 import sys
 import typing as ty
 
+from qtpy.QtCore import QEvent, Qt
+from qtpy.QtGui import QAction
+from qtpy.QtWidgets import QApplication, QDialog
+
 from image2image import __version__
 from image2image.assets import ICON_PNG, load_assets
 
 if ty.TYPE_CHECKING:
-    from qtpy.QtWidgets import QApplication
+    from qtpy.QtWidgets import QMenu, QWidget
 
 APP_ID = f"image2image.app.{__version__}"
 
@@ -37,6 +41,52 @@ _defaults = {
 
 # store reference to QApplication to prevent garbage collection
 _app_ref = None
+
+
+class _MacApplication(QApplication):
+    """Confirm application quit requests before Qt closes windows."""
+
+    _confirming_quit = False
+
+    def event(self, event: QEvent) -> bool:
+        """Handle the native Quit item and application Quit actions."""
+        if event.type() != QEvent.Type.Quit:
+            return super().event(event)
+
+        # Qt also posts Quit after the last window has already closed.
+        if not event.spontaneous() and not any(
+            window.isVisible() and window.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
+            for window in self.topLevelWidgets()
+        ):
+            return super().event(event)
+
+        if not self._confirming_quit:
+            from qtextra.dialogs.qt_close_window import QtConfirmCloseDialog
+
+            self._confirming_quit = True
+            try:
+                dialog = QtConfirmCloseDialog(self.activeWindow(), hide_do_not_ask=True)
+                answer = dialog.exec()
+            finally:
+                self._confirming_quit = False
+            if answer == QDialog.DialogCode.Accepted:
+                return super().event(event)
+
+        event.ignore()
+        return True
+
+
+def add_quit_action(window: QWidget, menu: QMenu) -> None:
+    """Add Quit to the menu and route the macOS app menu through application shutdown."""
+    from qtextra.helpers import make_menu_item
+
+    app = QApplication.instance()
+    if isinstance(app, _MacApplication):
+        action = make_menu_item(window, "Quit", func=app.quit)
+        action.setMenuRole(QAction.MenuRole.QuitRole)
+        menu.addAction(action)
+    else:
+        make_menu_item(window, "Quit", menu=menu, func=window.close)
 
 
 def get_app(
@@ -100,9 +150,8 @@ def get_app(
     from napari.resources._icons import _theme_path
     from napari.utils.notifications import notification_manager, show_console_notification
     from qtextra.config import THEMES
-    from qtpy.QtCore import QDir, Qt
+    from qtpy.QtCore import QDir
     from qtpy.QtGui import QIcon
-    from qtpy.QtWidgets import QApplication
     from superqt import QMessageHandler
 
     # napari defaults are all-or nothing.  If any of the keywords are used
@@ -137,7 +186,8 @@ def get_app(
 
             # if this is the first time the Qt app is being instantiated, we set
             # the name and metadata
-            app = QApplication(sys.argv)
+            app_cls = _MacApplication if sys.platform == "darwin" else QApplication
+            app = app_cls(sys.argv)
             app.setApplicationName(kwargs.get("app_name"))
             app.setApplicationVersion(kwargs.get("app_version"))
             app.setOrganizationName(kwargs.get("org_name"))

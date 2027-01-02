@@ -9,6 +9,7 @@ from image2image.utils.utilities import (
     get_groups,
     get_random_hex_color,
     get_simple_contrast_limits,
+    list_paths_safe,
     pad_str,
     round_to_half,
 )
@@ -103,3 +104,95 @@ def test_get_simple_contrast_limits_widens_float_constant_range() -> None:
     contrast_limits, _ = get_simple_contrast_limits(np.zeros((2, 2), dtype=np.float32))
 
     assert contrast_limits == (0.0, 0.001)
+
+
+def test_list_paths_safe(tmp_path, monkeypatch):
+    """Test list_paths_safe skips unreadable directories instead of raising."""
+    import os
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "image.tiff").touch()
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "hidden.tiff").touch()
+    (tmp_path / "top.tiff").touch()
+
+    original_scandir = os.scandir
+
+    def _scandir(path):
+        if os.fspath(path).endswith("broken"):
+            raise OSError(59, "An unexpected network error occurred", os.fspath(path))
+        return original_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    paths, errors = list_paths_safe(tmp_path)
+    assert set(paths) == {
+        tmp_path / "a",
+        tmp_path / "a" / "image.tiff",
+        tmp_path / "broken",
+        tmp_path / "top.tiff",
+    }
+    assert len(errors) == 1
+    assert errors[0].filename.endswith("broken")
+
+
+def test_list_paths_safe_missing(tmp_path):
+    """Test list_paths_safe with a directory that does not exist."""
+    paths, errors = list_paths_safe(tmp_path / "missing")
+    assert paths == []
+    assert len(errors) == 1
+
+
+def test_contrast_sample_strides_only_spatial_axes() -> None:
+    """Test that sampling keeps the channel axis and leaves small arrays untouched."""
+    from image2image.utils.utilities import _contrast_sample
+
+    small = np.zeros((10, 10))
+    assert _contrast_sample(small) is small
+
+    channels_first = np.zeros((3, 2000, 2000))
+    sampled = _contrast_sample(channels_first, target=10_000)
+    assert sampled.shape[0] == 3
+    assert sampled.size <= 4 * 10_000
+
+    rgb = np.zeros((2000, 2000, 3))
+    sampled = _contrast_sample(rgb, target=10_000)
+    assert sampled.shape[-1] == 3
+
+
+def test_pick_contrast_level_prefers_smallest_adequate_level() -> None:
+    """Test that the smallest level with enough pixels is used, or the smallest level overall."""
+    from image2image.utils.utilities import _pick_contrast_level
+
+    pyramid = [np.zeros((4000, 4000)), np.zeros((2000, 2000)), np.zeros((1000, 1000)), np.zeros((500, 500))]
+    assert _pick_contrast_level(pyramid) is pyramid[2]
+    assert _pick_contrast_level(pyramid[3:]) is pyramid[3]
+
+
+def test_get_contrast_limits_sets_range_for_large_uint16() -> None:
+    """Test that the integer slider range is set regardless of image size."""
+    from image2image.utils.utilities import get_contrast_limits
+
+    for shape in [(100, 100), (1000, 1000), (4000, 4000)]:
+        _, contrast_range = get_contrast_limits([np.ones(shape, dtype=np.uint16)])
+        assert contrast_range == (0, 65535)
+
+
+def test_get_cached_contrast_limits_reuses_result(monkeypatch) -> None:
+    """Test that repeated requests for the same key do not recompute limits."""
+    from image2image.utils import utilities
+
+    calls = []
+
+    def fake(array):
+        calls.append(1)
+        return (0.0, 1.0), None
+
+    monkeypatch.setattr(utilities, "get_contrast_limits", fake)
+    monkeypatch.setattr(utilities, "_CONTRAST_CACHE", utilities.OrderedDict())
+    data = [np.zeros((8, 8))]
+    assert utilities.get_cached_contrast_limits(("path", "c1"), data) == ((0.0, 1.0), None)
+    assert utilities.get_cached_contrast_limits(("path", "c1"), data) == ((0.0, 1.0), None)
+    assert len(calls) == 1
+    # a different shape for the same key is treated as new data
+    utilities.get_cached_contrast_limits(("path", "c1"), [np.zeros((4, 4))])
+    assert len(calls) == 2

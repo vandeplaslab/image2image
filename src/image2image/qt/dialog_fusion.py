@@ -22,6 +22,7 @@ from image2image import __version__
 from image2image.config import get_fusion_config
 from image2image.qt._dialog_base import Window
 from image2image.qt._dialogs._select import LoadWidget
+from image2image.qt.event_loop import add_quit_action
 from image2image.utils.utilities import log_exception_or_error
 
 if ty.TYPE_CHECKING:
@@ -180,7 +181,7 @@ class ImageFusionWindow(Window):
                 _worker_class=GeneratorWorker,
             )
             hp.disable_widgets(self.export_btn.active_btn, disabled=True)
-            self.export_btn.active = True
+            self.export_btn.setActive(True)
 
     def on_cancel(self):
         """Cancel processing."""
@@ -239,7 +240,7 @@ class ImageFusionWindow(Window):
                 if text not in ["Exported!", "Ready"]:
                     disabled = True
         hp.disable_widgets(self.export_btn.active_btn, disabled=disabled)
-        self.export_btn.active = disabled
+        self.export_btn.setActive(disabled)
 
     def on_set_output_dir(self):
         """Set output directory."""
@@ -272,7 +273,7 @@ class ImageFusionWindow(Window):
                 continue
             metadata = []
             for scene_index, scene_metadata in reader_metadata.items():
-                channel_ids = [x for x, keep in zip(scene_metadata["channel_ids"], scene_metadata["keep"]) if keep]
+                channel_ids = [x for x, keep in zip(scene_metadata["channel_ids"], scene_metadata["keep"], strict=False) if keep]
                 metadata.append(f"{scene_index}: {channel_ids}")
             self.table.item(row, self.TABLE_CONFIG.metadata).setText("\n".join(metadata))
 
@@ -352,7 +353,7 @@ class ImageFusionWindow(Window):
             func=self._image_widget.on_select_dataset,
         )
         menu_file.addSeparator()
-        hp.make_menu_item(self, "Quit", menu=menu_file, func=self.close)
+        add_quit_action(self, menu_file)
 
         # set actions
         self.menubar = QMenuBar(self)

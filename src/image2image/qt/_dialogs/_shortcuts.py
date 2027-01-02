@@ -16,13 +16,15 @@ class ShortcutsDialog(QtFramelessTool):
         self.setMinimumWidth(250)
         self.setMinimumHeight(300)
 
+    def set_shortcuts(self, text: str) -> None:
+        """Replace the list of shortcuts."""
+        self.shortcuts_label.setText(text)
+
     # noinspection PyAttributeOutsideInit
     def make_panel(self):
         """Make panel."""
-        layout = hp.make_v_layout(
-            self._make_hide_handle(self.TITLE)[1],
-            hp.make_scrollable_label(self, self.SHORTCUTS, object_name="shortcuts", wrap=True),
-        )
+        self.shortcuts_label = hp.make_scrollable_label(self, self.SHORTCUTS, object_name="shortcuts", wrap=True)
+        layout = hp.make_v_layout(self._make_hide_handle(self.TITLE)[1], self.shortcuts_label)
         layout.setContentsMargins(6, 6, 6, 6)
         return layout
 
@@ -30,14 +32,19 @@ class ShortcutsDialog(QtFramelessTool):
 class RegisterShortcutsDialog(ShortcutsDialog):
     """Provide shortcuts information."""
 
-    TITLE = "Registration App Shortcuts"
+    TITLE = "Fiducials App Shortcuts"
     SHORTCUTS = """
     <br><b>F1</b> - Open documentation in the browser.
     <br>
     <br><b>Ctrl+T</b> - Open the IPython console.
-    <br><b>Ctrl+C</b> - Import configuration file.
+    <br><b>Ctrl+O</b> - Import project.
+    <br><b>Ctrl+S</b> - Export project.
     <br><b>Ctrl+F</b> - Add fixed image.
     <br><b>Ctrl+M</b> - Add moving image.
+    <br><b>Ctrl+Z</b> - Undo the last change to the fiducials.
+    <br><b>Ctrl+Shift+Z</b> - Redo the last undone change to the fiducials.
+    <br><b>Ctrl+Shift+F</b> - Show fiducials table.
+    <br><b>Ctrl+Y</b> - Show this shortcuts list.
     <br>
     <br><b>1</b> - Activate zoom mode in both images.
     <br><b>2</b> - Activate add-points mode in both images.
@@ -52,6 +59,7 @@ class RegisterShortcutsDialog(ShortcutsDialog):
     <br><b>P</b> - Decrement the <b>dataset</b> in the <b>moving</b> image.
     <br><b>S</b> - Quickly enable/disable image synchronization.
     <br><b>V</b> - Toggle visibility of the transformed <b>moving</b> image.
+    <br><b>F</b> - Start/stop blinking the transformed <b>moving</b> image (flicker comparison).
     <br><b>Q</b> - Decrease opacity of the transformed <b>moving</b> image.
     <br><b>E</b> - Increase opacity of the transformed <b>moving</b> image.
     """
@@ -65,7 +73,9 @@ class WsiPrepShortcutsDialog(ShortcutsDialog):
     <br><b>F1</b> - Open documentation in the browser.
     <br>
     <br><b>Ctrl+T</b> - Open the IPython console.
-    <br><b>Ctrl+C</b> - Import configuration file.
+    <br><b>Ctrl+I</b> - Add image.
+    <br><b>Ctrl+B</b> - Show scale bar controls.
+    <br><b>Ctrl+Y</b> - Show this shortcuts list.
     <br>
     <br><b>Q</b> - Rotate images left.
     <br><b>E</b> - Rotate images right.

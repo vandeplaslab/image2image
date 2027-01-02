@@ -21,8 +21,7 @@ if ty.TYPE_CHECKING:
 class AttachWidget(QtDialog):
     """Dialog window to attach widgets to a parent widget."""
 
-    attachment_name: str = ""
-    source_pixel_size: float = 1.0
+    source_pixel_size: float | None = 1.0
 
     def __init__(self, parent: QWidget | None, pixel_sizes: tuple[float, float], title: str = "Attach modality..."):
         # pixel_sizes are specified as (default (unknown), modality)
