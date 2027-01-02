@@ -17,19 +17,22 @@ their settings. Valis, 3D images, and external transform formats are not support
 
 1. Use **Load images...** in **Inputs**, or drop files on the window, to load every image of the study at once. No
    registration project is needed for images that are already aligned in the same physical coordinate space.
-   **Image pairs** lists each combination of two images once, as moving and fixed. An image cannot be compared with
-   itself. To compare images across slides only, select the images of one slide, choose **Set group...** and enter a
-   name such as `Slide 1`, then do the same for the other slides. Images in the same group are not paired; images without
-   a group are paired with every image. Pairs with registrations, annotations, or results stay listed when groups change.
-2. Add registrations with **Add fiducial registration (.i2r)...** or **Add image2image-reg project...**. Their images are
-   loaded with them. A Register export must contain one fixed image and one moving image. A completed Elastix project adds
-   every registration path, including paths to different fixed images; duplicates and failed paths are reported. Native
-   image paths, calibration, and reader settings must agree with images already loaded. When a pair has several
-   registrations, choose one under **Registration**.
+   To organize the list, select images, choose **Set group...** and enter a name such as `Slide 1`. Groups are labels
+   only and do not affect which images can be paired. Click a column header to sort the images by name, group, spacing,
+   or size.
+2. Add registrations with **Add fiducial registration (.i2r)...** or **Add image2image-reg project...**, below
+   **Load images...**. Their images are loaded and their image pairs are listed with them. A Register export must contain
+   one fixed image and one moving image. A completed Elastix project adds every registration path, including paths to
+   different fixed images; duplicates and failed paths are reported. Native image paths, calibration, and reader settings
+   must agree with images already loaded. When a pair has several registrations, choose one under **Registration**.
 
-   Select a row, or choose images in the **Fixed** and **Moving** cards, to open a pair with its own annotations, results,
-   and viewer settings. The image in one card is unavailable in the other. The **Status** column states how a pair is
-   compared:
+   To compare other images, choose them in the **Fixed** and **Moving** cards, then use **Add pair**. Loading images does
+   not create pairs. An image can be fixed in one pair and moving in another, for example when serial sections are
+   registered to each other and every section has its own registered modalities. An image cannot be compared with itself.
+
+   Select a row of **Image pairs** to open that pair with its own annotations, results, and viewer settings. Click a
+   column header to sort the pairs. **Remove pair** removes the selected pair and keeps its images. It asks first if
+   annotations, registrations, or results would be lost. The **Status** column states how a pair is compared:
 
    - **Registered**: through an imported registration, which applies only to its own pair and direction.
    - **Already aligned**: directly in calibrated physical space. This is an assumption; check it in the viewers.
@@ -39,7 +42,7 @@ their settings. Valis, 3D images, and external transform formats are not support
    **Swap fixed and moving** also swaps landmarks and masks and clears the results of the pair. Registered pairs keep the
    direction of their registration. If a registration is added to a pair listed the other way round, that pair is turned
    to match it. Two images registered in both directions are listed once per direction, each with its own annotations and
-   results. Choosing the images of an annotated or analyzed pair in reverse opens it in its existing direction.
+   results. Adding a pair that is already listed in reverse opens it in its existing direction.
    Swapping ends running localization trials, keeping the completed ones, and discards a running landmark detection.
 3. Choose the image channels to display. Fixed and moving viewers are stacked vertically with resizable panels.
    RGB images offer **RGB**, **R**, **G**, and **B** display choices; new RGB imports start in full color.
@@ -56,7 +59,7 @@ their settings. Valis, 3D images, and external transform formats are not support
    diagnostics and exported figures. Changing native display does not invalidate numerical results.
 5. Save the study as `.i2validate.json` to retain annotations, exclusions, mask geometry, candidates, and settings.
    Older studies open with the same pairs, with their images grouped as `Fixed` and `Moving`. Studies saved now cannot be
-   opened by earlier versions of the app. Pairs that were never used are not stored; they are listed again on opening.
+   opened by earlier versions of the app. Every listed pair is stored, including pairs without annotations.
    Changed or missing inputs are reported when reopening. Re-add a changed candidate to accept its new definition.
 
 ## Independent landmarks
@@ -154,8 +157,9 @@ separately. It skips pairs without a registration, landmarks, or masks, and pair
 pair's results; results for other pairs remain available. If the open pair was skipped, a measured pair is opened.
 
 Choose the pair to view with **Image pair**, at the top of **Landmarks**, **Region overlap (optional)** and **Analysis**, or
-step through the pairs with the arrows beside it. The list shows which pairs were analyzed, failed, or have no
-registration. Switching pairs restores their annotations and results.
+step through the pairs with the arrows beside it. **Landmarks** offers every pair listed in **Inputs**. The other two tabs
+offer the open pair and the pairs that have registrations, landmarks, masks, or results. The list shows which pairs were
+analyzed, failed, or have no registration. Switching pairs restores their annotations and results.
 
 **Analysis** separates independent landmark accuracy, original fitting residuals, optional region overlap, and deformation
 statistics. Only images, plots, tables and columns with values are shown; **Not measured** lists the others with the

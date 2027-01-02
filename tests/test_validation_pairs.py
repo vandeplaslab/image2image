@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +24,7 @@ from image2image.models.validation import (
 )
 from image2image.utils.validation import load_validation_study, save_validation_study
 from image2image.utils.validation_pairs import (
-    complete_study_pairs,
+    add_study_pair,
     find_pair,
     is_analyzable,
     pair_keys,
@@ -33,7 +34,6 @@ from image2image.utils.validation_pairs import (
     set_image_geometry,
     study_image_labels,
     swap_session,
-    used_pairs,
 )
 
 
@@ -42,11 +42,12 @@ def make_image(path: str, spacing: float = 2) -> ValidationImage:
 
 
 def make_study(*groups: str) -> ValidationStudy:
-    """Create a study with one image per group name, listing its pairs."""
+    """Create a study with one image per group name, and a pair for every two images."""
     study = ValidationStudy(
         images=[StudyImage(image=make_image(f"/data/image-{i}.tiff"), group=group) for i, group in enumerate(groups)]
     )
-    complete_study_pairs(study)
+    for fixed, moving in combinations(study.images, 2):
+        add_study_pair(study, fixed.image, moving.image)
     return study
 
 
@@ -67,14 +68,16 @@ def annotate(session: ValidationSession) -> None:
     session.mask_pairs = [MaskCorrespondence(name="tissue", fixed_label=1, moving_label=2)]
 
 
-def test_every_pair_is_listed_once_unless_images_share_a_group() -> None:
-    assert len(make_study(*[""] * 7).pairs) == 21
-    study = make_study(*["slide 1"] * 3, *["slide 2"] * 4)
-    assert len(study.pairs) == 12
-    assert len({frozenset(pair_keys(pair)) for pair in study.pairs}) == 12
-    study.images[0].group = ""
-    complete_study_pairs(study)
-    assert len(study.pairs) == 14  # An image without a group is paired with every image.
+def test_an_image_can_be_fixed_in_one_pair_and_moving_in_another() -> None:
+    images = [make_image(f"/data/{name}.tiff") for name in ("section-1", "section-2", "ims-2")]
+    study = ValidationStudy(images=[StudyImage(image=image) for image in images])
+    placeholder = study.pairs[0]
+    placeholder.session.max_pixels = 1_000_000
+    between = add_study_pair(study, images[0], images[1])
+    within = add_study_pair(study, images[1], images[2])
+    assert study.pairs == [between, within] and between is placeholder
+    assert between.session.moving is within.session.fixed is images[1]
+    assert within.session.max_pixels == 1_000_000  # Study-wide settings apply to new pairs.
 
 
 def test_an_image_cannot_be_paired_with_itself() -> None:
@@ -85,24 +88,15 @@ def test_an_image_cannot_be_paired_with_itself() -> None:
         ValidationStudy(images=[StudyImage(image=image), StudyImage(image=image.model_copy(deep=True))])
 
 
-def test_regrouping_keeps_annotated_and_requested_pairs() -> None:
-    study = make_study("", "", "", "")
-    annotated, kept = study.pairs[0], study.pairs[1]
-    annotate(annotated.session)
-    for entry in study.images:
-        entry.group = "same slide"
-    complete_study_pairs(study, {kept.id})
-    assert study.pairs == [annotated, kept] and study.pairs[0] is annotated
-
-
 def test_incomplete_pair_is_filled_with_its_mask() -> None:
-    study = make_study("")
-    placeholder = study.pairs[0]
-    placeholder.session.fixed_mask = make_image("/data/mask.tiff")
-    study.images = [*study.images, StudyImage(image=make_image("/data/second.tiff"))]
-    complete_study_pairs(study)
-    assert study.pairs == [placeholder] and None not in pair_keys(placeholder)
-    assert placeholder.session.fixed_mask is not None
+    first, second = make_image("/data/first.tiff"), make_image("/data/second.tiff")
+    session = ValidationSession(fixed=first, fixed_mask=make_image("/data/mask.tiff"))
+    study = ValidationStudy(images=[StudyImage(image=second)], pairs=[ValidationPair(session=session)])
+    incomplete = study.pairs[0]
+    other = add_study_pair(study, second, first)
+    assert other is not incomplete and other.session.fixed_mask is None  # The mask belongs to the other role.
+    assert add_study_pair(study, first, second) is incomplete and None not in pair_keys(incomplete)
+    assert incomplete.session.fixed_mask is not None
 
 
 def test_swapping_twice_restores_annotations() -> None:
@@ -137,16 +131,13 @@ def test_registration_applies_only_to_its_own_pair_and_direction() -> None:
     assert not is_analyzable(untouched, "aligned")
 
 
-def test_untouched_pairs_are_recreated_and_directions_survive_saving(tmp_path: Path) -> None:
+def test_saving_keeps_every_listed_pair_and_no_others(tmp_path: Path) -> None:
     study = make_study("", "", "")
     annotate(study.pairs[0].session)
     swap_session(study.pairs[1].session)
-    assert used_pairs(study) == study.pairs[:2]
+    study.pairs = study.pairs[:2]
     loaded, _changes = load_validation_study(save_validation_study(tmp_path / "study", study))
-    assert len(loaded.pairs) == 2 and len(study.pairs) == 3
-    complete_study_pairs(loaded)
-    assert [pair_keys(pair) for pair in loaded.pairs] == [pair_keys(pair) for pair in study.pairs]
-    assert loaded.pairs[0] == study.pairs[0]
+    assert loaded == study and len(loaded.images) == 3
 
 
 def test_reusable_points_use_the_shared_image_in_either_role() -> None:

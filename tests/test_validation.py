@@ -47,7 +47,7 @@ from image2image.utils.validation import (
     validation_contrast_limits,
     validation_image_pyramid,
 )
-from image2image.utils.validation_pairs import complete_study_pairs, swap_session
+from image2image.utils.validation_pairs import swap_session
 from image2image.utils.validation_report import export_validation_report, export_validation_study_report
 
 
@@ -586,7 +586,6 @@ def test_opening_a_study_checks_images_without_a_saved_pair(tmp_path: Path) -> N
         path.write_bytes(Path(session.fixed.path).read_bytes())
         images.append(StudyImage(image=inspect_validation_image(path)))
     study = ValidationStudy(images=images)
-    complete_study_pairs(study)
     path = save_validation_study(tmp_path / "study", study)
     assert not load_validation_study(path)[1]
     Path(images[2].image.path).unlink()

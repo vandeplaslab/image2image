@@ -1,10 +1,9 @@
-"""Pairing of study images: which pairs exist, what they mean, and how their evidence moves between them."""
+"""Pairing of study images: what pairs mean, and how their evidence moves between them."""
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from itertools import combinations
 from pathlib import Path
 from typing import Literal
 
@@ -98,68 +97,33 @@ def find_pair(study: ValidationStudy, fixed: ImageKey, moving: ImageKey) -> Vali
     return next((pair for pair in study.pairs if pair_keys(pair) == (fixed, moving)), None)
 
 
-def complete_study_pairs(study: ValidationStudy, keep: Collection[str] = ()) -> None:
-    """List every unique pair of pooled images, in place.
+def add_study_pair(study: ValidationStudy, fixed: ValidationImage, moving: ValidationImage) -> ValidationPair:
+    """List two images as a pair and return it.
 
-    Images in the same nonempty group are not paired. Pairs with evidence, and those whose identifiers are in
-    ``keep``, are always retained. New pairs use the earlier image as fixed. One placeholder pair remains when
-    no two images can be paired.
+    The placeholder of a study without pairs is filled in, as is an incomplete pair with one of these images in
+    the same role, so that masks already placed on it are not lost.
     """
-    images = {image_key(entry.image): entry for entry in study.images}
-
-    def eligible(first: ImageKey, second: ImageKey) -> bool:
-        groups = images[first].group, images[second].group
-        return not all(groups) or groups[0] != groups[1]
-
-    pairs: list[ValidationPair] = []
-    incomplete: list[ValidationPair] = []
-    present: set[frozenset[ImageKey]] = set()
-    for pair in study.pairs:
-        fixed, moving = pair_keys(pair)
-        if fixed is None or moving is None:
-            incomplete.append(pair)
-        elif has_evidence(pair.session) or pair.id in keep or eligible(fixed, moving):
-            pairs.append(pair)
-            present.add(frozenset((fixed, moving)))
-    settings = {name: getattr(study.pairs[0].session, name) for name in STUDY_SETTINGS}
-    for first, second in combinations(images, 2):
-        if frozenset((first, second)) in present or not eligible(first, second):
-            continue
-        # An incomplete pair is filled in, so masks already placed on its image are not lost.
-        pair = next((pair for pair in incomplete if set(pair_keys(pair)) - {None} <= {first, second}), None)
-        if pair is None:
-            pair = ValidationPair(session=ValidationSession(**settings))
-        else:
-            incomplete.remove(pair)
-        session = pair.session
-        fixed, moving = pair_keys(pair)
-        if fixed is None and moving is None:
-            session.fixed, session.moving = images[first].image, images[second].image
-        elif fixed is None:
-            session.fixed = images[second if moving == first else first].image
-        else:
-            session.moving = images[second if fixed == first else first].image
-        pairs.append(pair)
-    pairs += [pair for pair in incomplete if has_evidence(pair.session)]
-    if not pairs:
-        pair = incomplete[0] if incomplete else ValidationPair(session=ValidationSession(**settings))
-        if images and pair_keys(pair) == (None, None):
-            pair.session.fixed = study.images[0].image
-        pairs = [pair]
-    study.pairs = pairs
-
-
-def used_pairs(study: ValidationStudy) -> list[ValidationPair]:
-    """Return pairs worth saving; the others are recreated from the image pool when a study is opened."""
-    order = {image_key(entry.image): index for index, entry in enumerate(study.images)}
-    used = []
-    for pair in study.pairs:
-        fixed, moving = pair_keys(pair)
-        session = pair.session
-        swapped = fixed is not None and moving is not None and order[fixed] > order[moving]
-        if has_evidence(session) or swapped or session.downsample != 1 or session.landmark_units != "um":
-            used.append(pair)
-    return used
+    roles = image_key(fixed), image_key(moving)
+    pair = next(
+        (
+            pair
+            for pair in study.pairs
+            if None in pair_keys(pair)
+            and (
+                not has_evidence(pair.session)
+                or all(key in (None, role) for key, role in zip(pair_keys(pair), roles, strict=True))
+            )
+        ),
+        None,
+    )
+    if pair is None:
+        settings = {name: getattr(study.pairs[0].session, name) for name in STUDY_SETTINGS}
+        pair = ValidationPair(session=ValidationSession(fixed=fixed, moving=moving, **settings))
+        study.pairs = [*study.pairs, pair]
+    else:
+        pair.session.fixed, pair.session.moving = fixed, moving
+        study.pairs = list(study.pairs)  # Assigning links the images to the pool.
+    return pair
 
 
 def swap_session(session: ValidationSession) -> None:

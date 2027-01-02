@@ -31,7 +31,6 @@ from image2image.models.validation import (
     image_key,
     image_name,
 )
-from image2image.utils.validation_pairs import used_pairs
 
 CSV_COLUMNS = ("id", "fixed_x", "fixed_y", "moving_x", "moving_y")
 CSV_OPTIONAL_COLUMNS = ("enabled", "note", "source")
@@ -558,14 +557,11 @@ def load_validation_session(path: str | Path) -> tuple[ValidationSession, list[s
 
 
 def save_validation_study(path: str | Path, study: ValidationStudy) -> Path:
-    """Atomically save images and used pairs; untouched pairs are recreated from the image pool on opening."""
+    """Atomically save the images and every listed pair of a study."""
     path = Path(path)
     if not path.name.endswith(".i2validate.json"):
         path = path.with_name(path.name + ".i2validate.json")
-    validated = ValidationStudy.model_validate(
-        # A study needs at least one pair, which also carries the study-wide settings.
-        {**study.model_dump(), "pairs": [p.model_dump() for p in used_pairs(study) or study.pairs[:1]]}
-    )
+    validated = ValidationStudy.model_validate(study.model_dump())
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(validated.model_dump_json(indent=2) + "\n")
     temporary.replace(path)
@@ -575,8 +571,7 @@ def save_validation_study(path: str | Path, study: ValidationStudy) -> Path:
 def load_validation_study(path: str | Path) -> tuple[ValidationStudy, list[str]]:
     """Open a study or upgrade an older one, retaining input-change warnings.
 
-    Older studies had one shared fixed image. Their images are grouped as Fixed and Moving, so that the same pairs
-    are listed as before.
+    Older studies had one shared fixed image, so their images are grouped as Fixed and Moving.
     """
     payload = json.loads(Path(path).read_text())
     notes: list[str] = []
@@ -601,7 +596,7 @@ def load_validation_study(path: str | Path) -> tuple[ValidationStudy, list[str]]
         for entry in study.images:
             entry.group = "Fixed" if image_key(entry.image) in references else "Moving"
     notes += [f"{pair.name}: {change}" for pair in study.pairs for change in validation_input_changes(pair.session)]
-    # Untouched pairs are not saved, so their images are checked through the pool.
+    # Images without a pair are checked through the pool.
     paired = {image_key(image) for pair in study.pairs for image in (pair.session.fixed, pair.session.moving) if image}
     for entry in study.images:
         if image_key(entry.image) not in paired:

@@ -193,7 +193,7 @@ class ValidationPair(ValidationModel):
 
 
 class StudyImage(ValidationModel):
-    """An image available to every pair; images sharing a nonempty group are not paired automatically."""
+    """An image available to every pair, as fixed or moving; its group only helps to organize the image list."""
 
     image: ValidationImage
     group: str = ""
